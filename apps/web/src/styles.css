@@ -1,0 +1,238 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Isolate design tokens. Source of truth: project/design.md.
+ * Brand anchors are fixed: Midnight Black, Electric Blue, Cantaloupe Orange.
+ */
+:root {
+	color-scheme: dark;
+
+	/* Brand */
+	--brand: #0297de;
+	--orange: #fc734d;
+
+	/* Surfaces */
+	--canvas: #02070a;
+	--elevated: #071016;
+	--surface: #0a141b;
+	--raised: #0e1b23;
+	--hover: #10232d;
+
+	/* Lines */
+	--line-subtle: #14232c;
+	--line: #203541;
+	--line-strong: #31505f;
+
+	/* Ink */
+	--ink: #eaf2f5;
+	--ink-secondary: #a8bac3;
+	--ink-muted: #728792;
+
+	/* Semantic */
+	--success: #4ccb91;
+	--warning: #f2b45f;
+	--danger: #f16e72;
+	--info: #63bce8;
+
+	/* shadcn/ui contract */
+	--background: var(--canvas);
+	--foreground: var(--ink);
+	--card: var(--surface);
+	--card-foreground: var(--ink);
+	--popover: var(--raised);
+	--popover-foreground: var(--ink);
+	--primary: var(--brand);
+	--primary-foreground: #02070a;
+	--secondary: var(--hover);
+	--secondary-foreground: var(--ink);
+	--muted: var(--elevated);
+	--muted-foreground: var(--ink-secondary);
+	--accent: var(--hover);
+	--accent-foreground: var(--ink);
+	--destructive: var(--danger);
+	--destructive-foreground: #02070a;
+	--border: var(--line);
+	--input: var(--line);
+	--ring: var(--brand);
+
+	--chart-1: var(--brand);
+	--chart-2: var(--orange);
+	--chart-3: var(--success);
+	--chart-4: var(--info);
+	--chart-5: var(--warning);
+
+	--radius: 0.625rem;
+
+	--sidebar: var(--elevated);
+	--sidebar-foreground: var(--ink-secondary);
+	--sidebar-primary: var(--brand);
+	--sidebar-primary-foreground: #02070a;
+	--sidebar-accent: var(--hover);
+	--sidebar-accent-foreground: var(--ink);
+	--sidebar-border: var(--line-subtle);
+	--sidebar-ring: var(--brand);
+
+	--shadow-menu: 0 12px 32px rgb(0 0 0 / 0.38);
+	--shadow-dialog: 0 24px 72px rgb(0 0 0 / 0.48);
+}
+
+.dark {
+	--background: var(--canvas);
+	--foreground: var(--ink);
+	--card: var(--surface);
+	--card-foreground: var(--ink);
+	--popover: var(--raised);
+	--popover-foreground: var(--ink);
+	--primary: var(--brand);
+	--primary-foreground: #02070a;
+	--secondary: var(--hover);
+	--secondary-foreground: var(--ink);
+	--muted: var(--elevated);
+	--muted-foreground: var(--ink-secondary);
+	--accent: var(--hover);
+	--accent-foreground: var(--ink);
+	--destructive: var(--danger);
+	--destructive-foreground: #02070a;
+	--border: var(--line);
+	--input: var(--line);
+	--ring: var(--brand);
+	--sidebar: var(--elevated);
+	--sidebar-foreground: var(--ink-secondary);
+	--sidebar-primary: var(--brand);
+	--sidebar-primary-foreground: #02070a;
+	--sidebar-accent: var(--hover);
+	--sidebar-accent-foreground: var(--ink);
+	--sidebar-border: var(--line-subtle);
+	--sidebar-ring: var(--brand);
+}
+
+@theme inline {
+	--font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
+	--font-heading: var(--font-sans);
+	--font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+
+	--color-canvas: var(--canvas);
+	--color-elevated: var(--elevated);
+	--color-surface: var(--surface);
+	--color-raised: var(--raised);
+	--color-hover: var(--hover);
+	--color-line-subtle: var(--line-subtle);
+	--color-line: var(--line);
+	--color-line-strong: var(--line-strong);
+	--color-ink: var(--ink);
+	--color-ink-secondary: var(--ink-secondary);
+	--color-ink-muted: var(--ink-muted);
+	--color-brand: var(--brand);
+	--color-orange: var(--orange);
+	--color-success: var(--success);
+	--color-warning: var(--warning);
+	--color-danger: var(--danger);
+	--color-info: var(--info);
+
+	--color-background: var(--background);
+	--color-foreground: var(--foreground);
+	--color-card: var(--card);
+	--color-card-foreground: var(--card-foreground);
+	--color-popover: var(--popover);
+	--color-popover-foreground: var(--popover-foreground);
+	--color-primary: var(--primary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-secondary: var(--secondary);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-muted: var(--muted);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-accent: var(--accent);
+	--color-accent-foreground: var(--accent-foreground);
+	--color-destructive: var(--destructive);
+	--color-destructive-foreground: var(--destructive-foreground);
+	--color-border: var(--border);
+	--color-input: var(--input);
+	--color-ring: var(--ring);
+	--color-chart-1: var(--chart-1);
+	--color-chart-2: var(--chart-2);
+	--color-chart-3: var(--chart-3);
+	--color-chart-4: var(--chart-4);
+	--color-chart-5: var(--chart-5);
+	--color-sidebar: var(--sidebar);
+	--color-sidebar-foreground: var(--sidebar-foreground);
+	--color-sidebar-primary: var(--sidebar-primary);
+	--color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+	--color-sidebar-accent: var(--sidebar-accent);
+	--color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+	--color-sidebar-border: var(--sidebar-border);
+	--color-sidebar-ring: var(--sidebar-ring);
+
+	--radius-sm: calc(var(--radius) * 0.6);
+	--radius-md: calc(var(--radius) * 0.8);
+	--radius-lg: var(--radius);
+	--radius-xl: calc(var(--radius) * 1.4);
+	--radius-2xl: calc(var(--radius) * 1.8);
+	--radius-3xl: calc(var(--radius) * 2.2);
+	--radius-4xl: calc(var(--radius) * 2.6);
+}
+
+@layer base {
+	* {
+		@apply border-border;
+	}
+	html {
+		@apply font-sans;
+		-webkit-text-size-adjust: 100%;
+		-webkit-tap-highlight-color: transparent;
+		overscroll-behavior: none;
+	}
+	body {
+		@apply bg-background text-foreground antialiased;
+		margin: 0;
+		font-size: 0.875rem;
+		line-height: 1.5;
+		overscroll-behavior-y: none;
+	}
+	/* Touch controls: instant taps, no long-press callout, no text selection. */
+	button,
+	[role="button"] {
+		touch-action: manipulation;
+		user-select: none;
+		-webkit-user-select: none;
+		-webkit-touch-callout: none;
+	}
+	a {
+		touch-action: manipulation;
+	}
+	/* iOS zooms any focused control under 16px. Scale only where it matters. */
+	@media (pointer: coarse) {
+		input,
+		textarea,
+		select {
+			font-size: 16px;
+		}
+	}
+	:focus-visible {
+		outline: 2px solid var(--brand);
+		outline-offset: 2px;
+	}
+	::selection {
+		background: color-mix(in oklab, var(--brand) 32%, transparent);
+		color: var(--ink);
+	}
+	@media (prefers-reduced-motion: reduce) {
+		*,
+		*::before,
+		*::after {
+			animation-duration: 0.01ms !important;
+			animation-iteration-count: 1 !important;
+			transition-duration: 0.01ms !important;
+			scroll-behavior: auto !important;
+		}
+	}
+}
+
+@utility tabular {
+	font-variant-numeric: tabular-nums;
+}

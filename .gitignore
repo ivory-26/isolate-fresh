@@ -1,0 +1,31 @@
+# environment / secrets
+.env
+.env.*
+!.env.example
+
+node_modules
+.DS_Store
+dist
+dist-ssr
+*.local
+.env
+.nitro
+.tanstack
+.wrangler
+.output
+.vinxi
+__unconfig*
+todos.json
+
+opencode.json
+opencode.jsonc
+
+# Skills CLI generates machine-local symlinks here
+.claude/
+*.pem
+
+# Impeccable design-review artifacts (screenshots, comps)
+.impeccable/
+
+# Agent worktrees and local coordination state
+.qoder/

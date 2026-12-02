@@ -1,0 +1,314 @@
+/*
+ * Landing-only motion and atmosphere.
+ * Kept out of src/styles.css so dashboard routes never inherit it.
+ */
+
+@keyframes landing-enter {
+	from {
+		opacity: 0;
+		transform: translate3d(0, 16px, 0);
+	}
+	to {
+		opacity: 1;
+		transform: translate3d(0, 0, 0);
+	}
+}
+
+.landing-enter {
+	opacity: 0;
+	animation: landing-enter 800ms cubic-bezier(0.16, 1, 0.3, 1) both;
+	animation-delay: var(--enter-delay, 0ms);
+}
+
+.landing-reveal {
+	opacity: 1;
+	transform: none;
+}
+
+/*
+ * Scroll reveals only arm after hydration, so the page is fully readable
+ * without JavaScript and crawlers never see opacity: 0 content.
+ */
+.landing-motion-ready .landing-reveal {
+	opacity: 0;
+	transform: translate3d(0, 20px, 0);
+	transition:
+		opacity 750ms cubic-bezier(0.16, 1, 0.3, 1),
+		transform 750ms cubic-bezier(0.16, 1, 0.3, 1);
+	transition-delay: var(--reveal-delay, 0ms);
+}
+
+.landing-motion-ready .landing-reveal.is-in {
+	opacity: 1;
+	transform: translate3d(0, 0, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.landing-enter {
+		animation: none;
+		opacity: 1;
+		transform: none;
+	}
+
+	.landing-motion-ready .landing-reveal {
+		opacity: 1;
+		transform: none;
+		transition: none;
+	}
+}
+
+/*
+ * Feature figures.
+ * Orthographic line schematics: transparent drawings on a faint CSS grid
+ * field. No card, no frame, no panel fill; the page canvas shows through.
+ */
+.wf-figure {
+	position: relative;
+	margin: 0;
+}
+
+.wf-figure::before {
+	position: absolute;
+	inset: 2% 0 12%;
+	pointer-events: none;
+	background-image:
+		radial-gradient(
+			ellipse 54% 48% at 50% 52%,
+			color-mix(in srgb, var(--brand) 7%, transparent),
+			transparent 72%
+		),
+		linear-gradient(
+			to right,
+			color-mix(in srgb, var(--line-strong) 22%, transparent) 1px,
+			transparent 1px
+		),
+		linear-gradient(
+			to bottom,
+			color-mix(in srgb, var(--line-strong) 22%, transparent) 1px,
+			transparent 1px
+		);
+	background-size:
+		100% 100%,
+		8px 8px,
+		8px 8px;
+	-webkit-mask-image: radial-gradient(
+		ellipse 62% 58% at 50% 52%,
+		#000 30%,
+		transparent 78%
+	);
+	mask-image: radial-gradient(
+		ellipse 62% 58% at 50% 52%,
+		#000 30%,
+		transparent 78%
+	);
+	content: "";
+}
+
+.wf-figure .schematic {
+	position: relative;
+	display: block;
+	width: 100%;
+	max-width: 560px;
+	height: auto;
+	margin-inline: auto;
+}
+
+/* The lifecycle drawing is the section's centrepiece: wider, same stroke. */
+.wf-figure-wide .schematic {
+	max-width: 900px;
+}
+
+/* The trust drawing carries a full-width legend beneath it. */
+.wf-figure-trust .schematic {
+	max-width: 760px;
+}
+
+.wf-figure-inset {
+	position: relative;
+	margin-top: 1.75rem;
+}
+
+.wf-figure-inset .schematic {
+	max-width: 360px;
+}
+
+.wf-figure .schematic * {
+	vector-effect: non-scaling-stroke;
+}
+
+/* Schematic label system: mono annotations only, never body copy. */
+.wf-figure text {
+	font-family: var(--font-mono);
+}
+
+.ill-label {
+	font-size: 20px;
+	letter-spacing: 1.6px;
+}
+
+.ill-label-small {
+	font-size: 16px;
+	letter-spacing: 1.2px;
+}
+
+.ill-label-tiny {
+	font-size: 11px;
+	letter-spacing: 0.4px;
+}
+
+.ill-event {
+	font-size: 20px;
+	letter-spacing: 1.6px;
+	fill: var(--ink-secondary);
+}
+
+/*
+ * A6 only: station pitch is 160 viewBox units and the longest event name is
+ * ~250 units wide at 20px, so event names break over two lines at the dot.
+ * See lifecycle-rail.tsx for the per-station halves.
+ */
+.ill-rail-event {
+	font-size: 20px;
+	letter-spacing: 0.6px;
+	fill: var(--ink-secondary);
+}
+
+.ill-label-structure {
+	fill: var(--ink-secondary);
+}
+
+.ill-label-muted {
+	fill: var(--ink-muted);
+}
+
+.ill-label-brand {
+	fill: var(--brand);
+}
+
+.ill-label-orange {
+	fill: var(--orange);
+}
+
+.ill-label-danger {
+	fill: var(--danger);
+}
+
+.ill-label-success {
+	fill: var(--success);
+}
+
+.ill-line {
+	stroke: var(--line);
+}
+
+.ill-muted {
+	stroke: var(--ink-muted);
+}
+
+.ill-structure {
+	stroke: var(--ink-secondary);
+}
+
+.ill-brand {
+	stroke: var(--brand);
+}
+
+.ill-orange {
+	stroke: var(--orange);
+}
+
+.ill-danger {
+	stroke: var(--danger);
+}
+
+.ill-success {
+	stroke: var(--success);
+}
+
+.ill-fill-muted {
+	fill: var(--ink-muted);
+}
+
+.ill-fill-orange {
+	fill: var(--orange);
+}
+
+.ill-fill-elevated {
+	fill: var(--elevated);
+}
+
+/*
+ * A6 lifecycle rail: one-shot reveal. The markup is already the final frame;
+ * the armed class is only added after hydration, on first intersection and
+ * when the reader allows motion. Only opacity and stroke-dashoffset animate.
+ */
+.lifecycle-rail .rail-segment {
+	stroke-dasharray: var(--seg-len);
+	stroke-dashoffset: 0;
+}
+
+/* The CSS draw variable must not turn the pause bridge back into a solid. */
+.lifecycle-rail .rail-gap {
+	stroke-dasharray: 4 4;
+}
+
+.lifecycle-rail .rail-gap,
+.lifecycle-rail .rail-station {
+	opacity: 1;
+}
+
+.lifecycle-rail.is-armed .rail-segment {
+	animation: rail-draw 420ms cubic-bezier(0.16, 1, 0.3, 1) var(--seg-delay) both;
+}
+
+.lifecycle-rail.is-armed .rail-station {
+	animation: rail-station-in 320ms cubic-bezier(0.16, 1, 0.3, 1)
+		var(--station-delay) both;
+}
+
+.lifecycle-rail.is-armed .rail-gap {
+	animation: rail-gap-settle 220ms ease-out 1180ms both;
+}
+
+@keyframes rail-draw {
+	from {
+		stroke-dashoffset: var(--seg-len);
+	}
+	to {
+		stroke-dashoffset: 0;
+	}
+}
+
+@keyframes rail-station-in {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+@keyframes rail-gap-settle {
+	0% {
+		opacity: 0;
+	}
+	60% {
+		opacity: 0.35;
+	}
+	100% {
+		opacity: 1;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.lifecycle-rail .rail-segment {
+		stroke-dasharray: none;
+		stroke-dashoffset: 0;
+	}
+
+	.lifecycle-rail.is-armed .rail-segment,
+	.lifecycle-rail.is-armed .rail-station,
+	.lifecycle-rail.is-armed .rail-gap {
+		animation: none;
+	}
+}

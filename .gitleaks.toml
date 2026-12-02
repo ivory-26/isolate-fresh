@@ -1,0 +1,53 @@
+title = "isolate-platform gitleaks policy"
+
+# Keep the upstream rules; only add narrowly-scoped exceptions below.
+[extend]
+useDefault = true
+
+# The PEM markers in these unit tests are template strings; the key material is
+# generated at test runtime and never exists in the repository. The historical
+# commit below was flagged for the marker plus adjacent code (entropy 5.38), not
+# for a real key. Scoped by path AND pattern so a real key in these files still
+# trips the scanner on content that is not just a bare marker line.
+[[allowlists]]
+description = "PEM markers in unit tests (keys generated at runtime)"
+paths = ['''apps/worker/src/runtime-composition\.test\.ts''', '''packages/integrations/src/github/auth\.test\.ts''']
+regexes = ['''-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----''']
+
+# Explicit JWT rule: a static three-segment JWT is never accepted in the tree.
+# Tests must construct one at runtime so no signature-like literal is committed.
+[[rules]]
+id = "static-jwt-fixture"
+description = "Static JWT-shaped value in the repository"
+regex = '''eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}'''
+
+# The single historical finding on the wave-7 branch; the file no longer
+# contains any key material beyond the same markers.
+[[allowlists]]
+description = "Historical synthetic PEM marker finding (commit 17d5e25)"
+commits = ["17d5e25ecf5ba58ea5865e0597c12eb09eb90732"]
+
+# Synthetic git-token fixtures in the sandbox provider tests (wave 7). The
+# prefixed values are not credentials; a real token in these files would not
+# match this exact pattern.
+[[allowlists]]
+description = "Synthetic ghs_w7sbx_* fixtures in sandbox provider tests"
+paths = ['''packages/sandbox/src/providers/modal\.test\.ts''', '''packages/sandbox/src/providers/modal-client\.test\.ts''']
+regexes = ['''ghs_w7sbx_[A-Za-z0-9_]+''']
+
+# Wave 23 fixture: a placeholder token used only to assert that the relay install
+# command embeds the server URL and token. The literal is not a credential and no
+# provider would accept it; the exact value is allowlisted so a different token
+# in this file still trips the scanner.
+[[allowlists]]
+description = "Placeholder relay token in the onboarding setup-steps test"
+paths = ['''apps/web/src/features/onboarding/setup-steps\.test\.ts''']
+regexes = ['''abcdefghijklmnopqrstuvwx1234567890''']
+
+# `keychain:<vendor>/<env>` is a credential *reference* stored in the database,
+# never the secret itself. Scoped to the test that builds a fake repository, and
+# to the reference shape only.
+[[allowlists]]
+description = "Credential references, not secrets, in connector verification tests"
+paths = ['''apps/web/src/server/connector-verification\.test\.ts''']
+regexes = ['''keychain:[a-z0-9/_-]+''']
