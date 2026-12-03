@@ -22,7 +22,6 @@ models (Meta Model API for development, Baseten for production) · Modal sandbox
 - [Environment](#environment)
 - [Provider credits](#provider-credits)
 - [Contributing](#contributing)
-- [Hackathon disclosure](#hackathon-disclosure)
 - [License](#license)
 
 ## Documentation
@@ -148,23 +147,6 @@ before opening a pull request. In short: branch from `main`, keep the change sco
 run the offline gates twice, add tests, update the docs and never commit a credential.
 Report vulnerabilities privately through [`SECURITY.md`](SECURITY.md), not in a public
 issue.
-
-## Hackathon disclosure
-
-Isolate was built for a hackathon. Every file in this repository was written during the
-event week starting **October 27, 2026**, in a fresh git history. A pre-event spike that
-validated the stack lives in a separate private repository (`ivory-26/isolate`); none
-of its code, history or scaffolding has been committed here.
-
-The project was **not submitted to the hackathon on time**. Circumstances during the
-event week meant the submission deadline was missed, and the work was published
-afterward as a complete record rather than an entry. Nothing in this repository should
-be read as a judging submission, placement or award claim.
-
-The repository is maintained on a best-effort basis. Status, known gaps, wave records,
-security audits and the exact gate results at publication are documented in
-[`project/STATUS.md`](project/STATUS.md), [`project/TASKS.md`](project/TASKS.md),
-[`docs/KNOWN-LIMITS.md`](docs/KNOWN-LIMITS.md) and [`project/SECURITY.md`](project/SECURITY.md).
 
 ## License
 
