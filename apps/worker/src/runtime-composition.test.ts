@@ -13,6 +13,7 @@ import {
 	type TaskRepository,
 	type TaskRow,
 } from "@isolate/db";
+import { createByoAgentRegistry, type TaskContext } from "@isolate/mastra";
 import { NullProvider } from "@isolate/sandbox";
 import {
 	asOrganizationId,
@@ -151,7 +152,7 @@ describe("inference provider selection", () => {
 
 	test("unknown and key-free Baseten selections fail closed", () => {
 		expect(() =>
-			selectRuntimeFactory({ INFERENCE_PROVIDER: "openai" }),
+			selectRuntimeFactory({ INFERENCE_PROVIDER: "unknown-provider" }),
 		).toThrow(/INFERENCE_PROVIDER/);
 		expect(() =>
 			selectRuntimeFactory({ INFERENCE_PROVIDER: "baseten" }),
@@ -175,6 +176,130 @@ describe("inference provider selection", () => {
 			META_API_KEY: "test-meta-key",
 		});
 		expect(typeof factory).toBe("function");
+	});
+
+	test("openai requires its key, validates model id, and runs with injected transport", async () => {
+		expect(() =>
+			selectRuntimeFactory({ INFERENCE_PROVIDER: "openai" }),
+		).toThrow(/OPENAI_API_KEY/);
+		expect(() =>
+			selectRuntimeFactory({
+				INFERENCE_PROVIDER: "openai",
+				OPENAI_API_KEY: "test-openai-key",
+				OPENAI_MODEL_ID: "not-supported",
+			}),
+		).toThrow(/OPENAI_MODEL_ID/);
+
+		const fetchImpl = (async () =>
+			Response.json({
+				id: "chatcmpl-select",
+				model: "gpt-4.1",
+				choices: [
+					{
+						finish_reason: "stop",
+						message: { role: "assistant", content: "selected ok" },
+					},
+				],
+				usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+			})) as unknown as typeof fetch;
+
+		const factory = selectRuntimeFactory(
+			{
+				INFERENCE_PROVIDER: "openai",
+				OPENAI_API_KEY: "test-openai-key",
+				OPENAI_MODEL_ID: "gpt-4.1",
+			},
+			undefined,
+			{ fetchImpl },
+		);
+		expect(typeof factory).toBe("function");
+		const runtime = factory?.({
+			caps: { maxOutputTokensPerTurn: 64, maxTaskTokens: 256, maxSteps: 1 },
+		});
+		const context: TaskContext = {
+			taskId: "11111111-1111-4111-8111-111111111111",
+			organizationId: "22222222-2222-4222-8222-222222222222",
+			goal: "hello",
+			repoUrl: "https://example.invalid/repo.git",
+			baseBranch: "main",
+			isolatedBranch: "task/openai",
+			fileOwnership: [],
+			acceptanceCriteria: [],
+			limits: {
+				max_agent_turns: 1,
+				max_repair_attempts: 0,
+				max_duration_ms: 10_000,
+			},
+		};
+		const text = await runtime?.runTurn({
+			prompt: "hello",
+			context,
+			signal: new AbortController().signal,
+		});
+		expect(text).toBe("selected ok");
+	});
+
+	test("custom provider fails closed without id/registration and runs when registered", async () => {
+		const registry = createByoAgentRegistry([
+			{
+				id: "reviewed-agent",
+				name: "Reviewed Agent",
+				async runTurn() {
+					return {
+						text: "custom selected",
+						usage: { promptTokens: 5, completionTokens: 3 },
+					};
+				},
+			},
+		]);
+
+		expect(() =>
+			selectRuntimeFactory({ INFERENCE_PROVIDER: "custom" }, undefined, {
+				customAgents: registry,
+			}),
+		).toThrow(/CUSTOM_AGENT_ID/);
+		expect(() =>
+			selectRuntimeFactory(
+				{ INFERENCE_PROVIDER: "custom", CUSTOM_AGENT_ID: "unregistered" },
+				undefined,
+				{ customAgents: registry },
+			),
+		).toThrow(/CUSTOM_AGENT_ID/);
+
+		const factory = selectRuntimeFactory(
+			{ INFERENCE_PROVIDER: "custom", CUSTOM_AGENT_ID: "reviewed-agent" },
+			undefined,
+			{ customAgents: registry },
+		);
+		expect(typeof factory).toBe("function");
+		const runtime = factory?.({});
+		expect(runtime?.id).toBe("reviewed-agent");
+	});
+
+	test("createConfiguredWorkerComposition forwards customAgents when database is present", async () => {
+		const registry = createByoAgentRegistry([
+			{
+				id: "worker-custom",
+				name: "Worker Custom",
+				async runTurn() {
+					return { text: "ok" };
+				},
+			},
+		]);
+		const composed = await createConfiguredWorkerComposition(
+			{ ...CONFIG, databaseUrl: "postgres://unused.invalid/db" },
+			logger(),
+			{
+				INFERENCE_PROVIDER: "custom",
+				CUSTOM_AGENT_ID: "worker-custom",
+			},
+			{
+				createDb: () => ({}) as PgSql,
+				customAgents: registry,
+			},
+		);
+		expect(composed.inferenceProvider).toBe("custom");
+		expect(typeof composed.overrides.createRuntime).toBe("function");
 	});
 });
 

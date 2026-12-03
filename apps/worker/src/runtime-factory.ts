@@ -1,13 +1,16 @@
 import {
+	type ByoAgentAdapter,
 	basetenModelConfig,
 	type CodingAgentRuntimeFactory,
 	type CodingAgentRuntimeFactoryOptions,
+	createByoAgentRuntime,
 	createMastraAgentRuntime,
 	createRiskTablePolicy,
 	createSandboxToolImplementations,
 	defineCodingAgent,
 	metaModelConfig,
 	type OpenAICompatibleModelConfig,
+	openaiModelConfig,
 	resolveModelDescriptor,
 	SANDBOX_TOOL_RISKS,
 	type SandboxToolBackend,
@@ -16,6 +19,7 @@ import {
 	type ToolName,
 	type ToolRiskBand,
 	type UsagePriceTable,
+	validateByoAgentAdapter,
 	type WiredToolCollection,
 	wirePlatformTools,
 	wireSandboxTools,
@@ -44,7 +48,7 @@ const INSTRUCTIONS = [
 	"When the acceptance criteria are met and no further work remains, reply with an empty message.",
 ].join("\n");
 
-export type BasetenRuntimeFactoryOptions = {
+export type OpenAIRuntimeFactoryOptions = {
 	agentId?: string;
 	agentName?: string;
 	priceTable?: UsagePriceTable;
@@ -54,7 +58,14 @@ export type BasetenRuntimeFactoryOptions = {
 	 * remain registered but deny-by-default).
 	 */
 	connectorTools?: ConnectorToolBinding;
+	/**
+	 * Optional injected HTTP transport for offline tests and acceptance.
+	 * Production callers leave this unset so Mastra owns HTTP transport.
+	 */
+	fetchImpl?: typeof fetch;
 };
+
+export type BasetenRuntimeFactoryOptions = OpenAIRuntimeFactoryOptions;
 
 /**
  * Per-worker connector binding. The implementations resolve the organization
@@ -114,9 +125,9 @@ export function createTaskTools(input: {
 	}).forTask(toolContext);
 }
 
-function createOpenAIRuntimeFactory(
+export function createOpenAIRuntimeFactory(
 	model: OpenAICompatibleModelConfig,
-	options: BasetenRuntimeFactoryOptions,
+	options: OpenAIRuntimeFactoryOptions = {},
 ): CodingAgentRuntimeFactory {
 	const agentId = options.agentId ?? AGENT_ID;
 	const agentName = options.agentName ?? AGENT_NAME;
@@ -151,6 +162,9 @@ function createOpenAIRuntimeFactory(
 			...(factoryOptions.caps === undefined
 				? {}
 				: { maxSteps: factoryOptions.caps.maxSteps }),
+			...(options.fetchImpl === undefined
+				? {}
+				: { fetchImpl: options.fetchImpl }),
 		});
 		return createMastraAgentRuntime(agent, {
 			id: agentId,
@@ -176,7 +190,7 @@ function createOpenAIRuntimeFactory(
 /** Production inference: Baseten, Meta Muse Spark Open 1026 only. */
 export function createBasetenRuntimeFactory(
 	env: Record<string, string | undefined>,
-	options: BasetenRuntimeFactoryOptions = {},
+	options: OpenAIRuntimeFactoryOptions = {},
 ): CodingAgentRuntimeFactory {
 	return createOpenAIRuntimeFactory(basetenModelConfig(env), options);
 }
@@ -188,7 +202,62 @@ export function createBasetenRuntimeFactory(
  */
 export function createMetaRuntimeFactory(
 	env: Record<string, string | undefined>,
-	options: BasetenRuntimeFactoryOptions = {},
+	options: OpenAIRuntimeFactoryOptions = {},
 ): CodingAgentRuntimeFactory {
 	return createOpenAIRuntimeFactory(metaModelConfig(env), options);
+}
+
+/**
+ * Official non-Meta API: OpenAI API (`OPENAI_API_KEY`, allowlisted
+ * `OPENAI_MODEL_ID`, default `https://api.openai.com/v1`). Reuses
+ * `createOpenAIRuntimeFactory` with zero fallback to other providers.
+ */
+export function createOpenAIAgentRuntimeFactory(
+	env: Record<string, string | undefined>,
+	options: OpenAIRuntimeFactoryOptions = {},
+): CodingAgentRuntimeFactory {
+	return createOpenAIRuntimeFactory(openaiModelConfig(env), options);
+}
+
+/**
+ * Operator-registered BYO agent factory (Issue #2). Wraps a reviewed
+ * `ByoAgentAdapter` with platform-owned tool gating, budgets, cancellation
+ * and usage reporting.
+ */
+export function createCustomAgentRuntimeFactory(
+	adapter: ByoAgentAdapter,
+	options: Omit<OpenAIRuntimeFactoryOptions, "fetchImpl"> = {},
+): CodingAgentRuntimeFactory {
+	validateByoAgentAdapter(adapter);
+	return (factoryOptions) => {
+		const tools =
+			factoryOptions.sandboxBackend !== undefined &&
+			factoryOptions.toolContext !== undefined
+				? createTaskTools({
+						backend: factoryOptions.sandboxBackend,
+						toolContext: factoryOptions.toolContext,
+						...(factoryOptions.onToolDecision === undefined
+							? {}
+							: { onToolDecision: factoryOptions.onToolDecision }),
+						...(options.connectorTools === undefined
+							? {}
+							: { connectorTools: options.connectorTools }),
+					})
+				: undefined;
+		return createByoAgentRuntime(adapter, {
+			...(tools === undefined ? {} : { tools }),
+			...(factoryOptions.caps === undefined
+				? {}
+				: { caps: factoryOptions.caps }),
+			...(factoryOptions.onRecord === undefined
+				? {}
+				: { onRecord: factoryOptions.onRecord }),
+			...(factoryOptions.onUsage === undefined
+				? {}
+				: { onUsage: factoryOptions.onUsage }),
+			...(options.priceTable === undefined
+				? {}
+				: { priceTable: options.priceTable }),
+		});
+	};
 }
