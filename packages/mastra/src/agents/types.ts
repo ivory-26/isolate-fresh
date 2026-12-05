@@ -2,6 +2,7 @@ import { type ContextItem, PlatformError } from "@isolate/shared";
 import { Agent, type ToolsInput } from "@mastra/core/agent";
 import type { ToolDecisionRecord } from "../tools/registry";
 import type { SandboxToolBackend } from "../tools/sandbox-backend";
+import { createOpenAIChatLanguageModel } from "./openai-transport";
 import type { ProviderCapabilities } from "./registry";
 
 /**
@@ -218,6 +219,11 @@ export function defineCodingAgent(
 		 * `maxSteps`, so this maps to `defaultOptions.maxSteps`.
 		 */
 		maxSteps?: number;
+		/**
+		 * Optional injected HTTP transport (tests / offline verification). When
+		 * omitted, Mastra uses the built-in OpenAI-compatible HTTP client.
+		 */
+		fetchImpl?: typeof fetch;
 	},
 ): Agent {
 	if (config.maxSteps !== undefined) {
@@ -232,16 +238,22 @@ export function defineCodingAgent(
 			);
 		}
 	}
+	const resolvedModel =
+		config.fetchImpl === undefined
+			? {
+					providerId: model.providerId,
+					modelId: model.modelId,
+					url: model.url,
+					apiKey: model.apiKey,
+				}
+			: createOpenAIChatLanguageModel(model, config.fetchImpl);
 	return new Agent({
 		id: config.id,
 		name: config.name,
 		instructions: config.instructions,
-		model: {
-			providerId: model.providerId,
-			modelId: model.modelId,
-			url: model.url,
-			apiKey: model.apiKey,
-		},
+		model: resolvedModel as NonNullable<
+			ConstructorParameters<typeof Agent>[0]["model"]
+		>,
 		...(config.tools === undefined ? {} : { tools: config.tools }),
 		...(config.maxSteps === undefined
 			? {}

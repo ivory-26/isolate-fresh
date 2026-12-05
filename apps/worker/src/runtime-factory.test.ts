@@ -1,13 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import {
+	type AgentUsage,
 	CONNECTOR_TOOL_RISKS,
 	type SandboxToolBackend,
+	type TaskContext,
 	type ToolDecisionRecord,
 	type WiredToolOutput,
 } from "@isolate/mastra";
+import { PlatformError } from "@isolate/shared";
 import {
 	createBasetenRuntimeFactory,
+	createCustomAgentRuntimeFactory,
 	createMetaRuntimeFactory,
+	createOpenAIAgentRuntimeFactory,
 	createTaskTools,
 } from "./runtime-factory";
 
@@ -95,6 +100,211 @@ describe("createBasetenRuntimeFactory", () => {
 				META_MODEL_ID: "muse-spark-1.3",
 			}),
 		).toThrow(/META_MODEL_ID/);
+	});
+});
+
+const SAMPLE_CONTEXT: TaskContext = {
+	taskId: "22222222-2222-4222-8222-222222222222",
+	organizationId: "11111111-1111-4111-8111-111111111111",
+	goal: "Inspect file",
+	repoUrl: "https://example.invalid/repo.git",
+	baseBranch: "main",
+	isolatedBranch: "task/test",
+	fileOwnership: ["src/a.ts"],
+	acceptanceCriteria: ["done"],
+	limits: {
+		max_agent_turns: 2,
+		max_repair_attempts: 0,
+		max_duration_ms: 30_000,
+	},
+};
+
+describe("createOpenAIAgentRuntimeFactory", () => {
+	test("fails closed without key or with unsupported model id", () => {
+		expect(() => createOpenAIAgentRuntimeFactory({})).toThrow(/OPENAI_API_KEY/);
+		expect(() =>
+			createOpenAIAgentRuntimeFactory({
+				OPENAI_API_KEY: "test-openai-key",
+				OPENAI_MODEL_ID: "unsupported/model",
+			}),
+		).toThrow(/OPENAI_MODEL_ID/);
+	});
+
+	test("runs with injected transport, preserves tool gating and leaves unpriced cost null", async () => {
+		let callCount = 0;
+		const fetchImpl = (async () => {
+			callCount += 1;
+			if (callCount === 1) {
+				return Response.json({
+					id: "chatcmpl-1",
+					model: "gpt-4.1-mini",
+					choices: [
+						{
+							finish_reason: "tool_calls",
+							message: {
+								role: "assistant",
+								content: null,
+								tool_calls: [
+									{
+										id: "call_read",
+										type: "function",
+										function: {
+											name: "repo.read_file",
+											arguments: JSON.stringify({ path: "src/a.ts" }),
+										},
+									},
+									{
+										id: "call_push",
+										type: "function",
+										function: { name: "git.push_branch", arguments: "{}" },
+									},
+								],
+							},
+						},
+					],
+					usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+				});
+			}
+			return Response.json({
+				id: "chatcmpl-2",
+				model: "gpt-4.1-mini",
+				choices: [
+					{
+						finish_reason: "stop",
+						message: { role: "assistant", content: "inspected" },
+					},
+				],
+				usage: { prompt_tokens: 35, completion_tokens: 5, total_tokens: 40 },
+			});
+		}) as unknown as typeof fetch;
+
+		const factory = createOpenAIAgentRuntimeFactory(
+			{ OPENAI_API_KEY: "test-openai-key" },
+			{ fetchImpl },
+		);
+		const decisions: ToolDecisionRecord[] = [];
+		const usages: AgentUsage[] = [];
+		const runtime = factory({
+			caps: { maxOutputTokensPerTurn: 64, maxTaskTokens: 512, maxSteps: 3 },
+			sandboxBackend: backend,
+			toolContext: {
+				organizationId: SAMPLE_CONTEXT.organizationId,
+				taskId: SAMPLE_CONTEXT.taskId,
+				fileOwnership: SAMPLE_CONTEXT.fileOwnership,
+			},
+			onToolDecision(record) {
+				decisions.push(record);
+			},
+			onUsage(usage) {
+				usages.push(usage);
+			},
+		});
+
+		const text = await runtime.runTurn({
+			prompt: "Inspect src/a.ts",
+			context: SAMPLE_CONTEXT,
+			signal: new AbortController().signal,
+		});
+		expect(text).toBe("inspected");
+		expect(decisions.map((d) => [d.tool, d.outcome, d.reason])).toEqual([
+			["repo.read_file", "executed", null],
+			["git.push_branch", "denied", "APPROVAL_REQUIRED"],
+		]);
+		expect(usages).toHaveLength(1);
+		expect(usages[0]?.providerId).toBe("openai");
+		expect(usages[0]?.costUsd).toBeNull();
+	});
+
+	test("normalizes provider error responses through PlatformError", async () => {
+		const fetchImpl = (async () =>
+			Response.json(
+				{ error: { message: "rate limited", code: "rate_limit_exceeded" } },
+				{ status: 429 },
+			)) as unknown as typeof fetch;
+		const factory = createOpenAIAgentRuntimeFactory(
+			{ OPENAI_API_KEY: "test-openai-key" },
+			{ fetchImpl },
+		);
+		const runtime = factory({ caps });
+		await expect(
+			runtime.runTurn({
+				prompt: "go",
+				context: SAMPLE_CONTEXT,
+				signal: new AbortController().signal,
+			}),
+		).rejects.toMatchObject({ code: "RATE_LIMITED", retryable: true });
+	});
+});
+
+describe("createCustomAgentRuntimeFactory", () => {
+	test("validates adapter eagerly and wires task tools + budgets", async () => {
+		expect(() =>
+			createCustomAgentRuntimeFactory({
+				id: "INVALID",
+				name: "Bad",
+				async runTurn() {
+					return { text: "ok" };
+				},
+			}),
+		).toThrow(PlatformError);
+
+		const decisions: ToolDecisionRecord[] = [];
+		const usages: AgentUsage[] = [];
+		const factory = createCustomAgentRuntimeFactory({
+			id: "operator-byo",
+			name: "Operator BYO",
+			providerId: "custom",
+			modelId: "operator-v1",
+			async runTurn({ tools }) {
+				await tools["repo.read_file"]?.execute?.(
+					{ path: "src/a.ts" },
+					{} as never,
+				);
+				await tools["git.push_branch"]?.execute?.({}, {} as never);
+				return {
+					text: "custom ok",
+					usage: { promptTokens: 12, completionTokens: 8 },
+					toolCalls: ["repo.read_file", "git.push_branch"],
+				};
+			},
+		});
+
+		const runtime = factory({
+			caps,
+			sandboxBackend: backend,
+			toolContext: {
+				organizationId: SAMPLE_CONTEXT.organizationId,
+				taskId: SAMPLE_CONTEXT.taskId,
+				fileOwnership: SAMPLE_CONTEXT.fileOwnership,
+			},
+			onToolDecision(record) {
+				decisions.push(record);
+			},
+			onUsage(usage) {
+				usages.push(usage);
+			},
+		});
+
+		const text = await runtime.runTurn({
+			prompt: "run custom",
+			context: SAMPLE_CONTEXT,
+			signal: new AbortController().signal,
+		});
+		expect(text).toBe("custom ok");
+		expect(decisions.map((d) => [d.tool, d.outcome, d.reason])).toEqual([
+			["repo.read_file", "executed", null],
+			["git.push_branch", "denied", "APPROVAL_REQUIRED"],
+		]);
+		expect(usages).toEqual([
+			{
+				providerId: "custom",
+				modelId: "operator-v1",
+				promptTokens: 12,
+				completionTokens: 8,
+				totalTokens: 20,
+				costUsd: null,
+			},
+		]);
 	});
 });
 

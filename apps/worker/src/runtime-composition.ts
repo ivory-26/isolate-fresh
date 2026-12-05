@@ -40,9 +40,11 @@ import {
 } from "@isolate/integrations";
 import {
 	BASETEN_PROVIDER_ID,
+	type ByoAgentRegistry,
 	CONNECTOR_TOOL_RISKS,
 	type CodingAgentRuntimeFactory,
 	META_PROVIDER_ID,
+	OPENAI_PROVIDER_ID,
 	type SandboxToolBackend,
 } from "@isolate/mastra";
 import {
@@ -91,10 +93,12 @@ import {
 } from "./pull-request-approval";
 import { buildRunSummary } from "./run-summary";
 import {
-	type BasetenRuntimeFactoryOptions,
 	type ConnectorToolBinding,
 	createBasetenRuntimeFactory,
+	createCustomAgentRuntimeFactory,
 	createMetaRuntimeFactory,
+	createOpenAIAgentRuntimeFactory,
+	type OpenAIRuntimeFactoryOptions,
 } from "./runtime-factory";
 import {
 	createSandboxToolBackend,
@@ -165,6 +169,8 @@ export function createConnectorCallReaper(
 export type CompositionDependencies = {
 	createDb?: (databaseUrl: string) => PgSql;
 	createModalClient?: typeof createModalSandboxClient;
+	/** Operator-registered BYO agent adapters for `INFERENCE_PROVIDER=custom`. */
+	customAgents?: ByoAgentRegistry;
 };
 
 function usageSinkFor(repository: PostgresUsageRepository): UsageSink {
@@ -371,9 +377,11 @@ export async function selectSandboxProvider(
 	return { provider: new ModalSandboxProvider({ client }), real: true };
 }
 
+export const CUSTOM_INFERENCE_PROVIDER_ID = "custom";
+
 type RuntimeFactoryBuilder = (
 	env: Record<string, string | undefined>,
-	options: BasetenRuntimeFactoryOptions,
+	options: OpenAIRuntimeFactoryOptions,
 ) => CodingAgentRuntimeFactory;
 
 /**
@@ -385,23 +393,51 @@ const RUNTIME_FACTORY_BUILDERS: ReadonlyMap<string, RuntimeFactoryBuilder> =
 	new Map<string, RuntimeFactoryBuilder>([
 		[META_PROVIDER_ID, createMetaRuntimeFactory],
 		[BASETEN_PROVIDER_ID, createBasetenRuntimeFactory],
+		[OPENAI_PROVIDER_ID, createOpenAIAgentRuntimeFactory],
 	]);
+
+export type RuntimeSelectionOptions = {
+	customAgents?: ByoAgentRegistry;
+	fetchImpl?: typeof fetch;
+};
 
 export function selectRuntimeFactory(
 	env: Record<string, string | undefined>,
 	connectorTools?: ConnectorToolBinding,
+	selectionOptions?: RuntimeSelectionOptions,
 ): WorkerCompositionOverrides["createRuntime"] {
 	const name = readInferenceProvider(env);
 	if (name === "none") return undefined;
+	const options: OpenAIRuntimeFactoryOptions = {
+		...(connectorTools === undefined ? {} : { connectorTools }),
+		...(selectionOptions?.fetchImpl === undefined
+			? {}
+			: { fetchImpl: selectionOptions.fetchImpl }),
+	};
+	if (name === CUSTOM_INFERENCE_PROVIDER_ID) {
+		const agentId = env.CUSTOM_AGENT_ID?.trim();
+		if (agentId === undefined || agentId === "") {
+			throw new PlatformError(
+				"MISSING_CONFIG",
+				"CUSTOM_AGENT_ID is required when INFERENCE_PROVIDER=custom",
+			);
+		}
+		const adapter = selectionOptions?.customAgents?.get(agentId);
+		if (adapter === undefined) {
+			throw new PlatformError(
+				"MISSING_CONFIG",
+				"CUSTOM_AGENT_ID is not registered in the trusted custom agent registry",
+			);
+		}
+		return createCustomAgentRuntimeFactory(adapter, options);
+	}
 	const builder = RUNTIME_FACTORY_BUILDERS.get(name);
 	if (builder === undefined) {
-		// Preserve the exact pre-registry failure message.
 		throw new PlatformError(
 			"MISSING_CONFIG",
-			"INFERENCE_PROVIDER must be 'none', 'meta' or 'baseten'",
+			"INFERENCE_PROVIDER must be 'none', 'meta', 'baseten', 'openai' or 'custom'",
 		);
 	}
-	const options = connectorTools === undefined ? {} : { connectorTools };
 	return builder(env, options);
 }
 
@@ -1091,6 +1127,9 @@ export async function createConfiguredWorkerComposition(
 	const createRuntime = selectRuntimeFactory(
 		env,
 		createConfiguredConnectorTools(sql, env) ?? undefined,
+		deps.customAgents === undefined
+			? undefined
+			: { customAgents: deps.customAgents },
 	);
 	if (createRuntime !== undefined) overrides.createRuntime = createRuntime;
 

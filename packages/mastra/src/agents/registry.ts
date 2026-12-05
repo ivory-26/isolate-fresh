@@ -1,6 +1,7 @@
 import { PlatformError } from "@isolate/shared";
 import { BASETEN_DEFAULT_MODEL_ID, BASETEN_PROVIDER_ID } from "./baseten";
 import { META_MODEL_ID, META_PROVIDER_ID } from "./meta";
+import { OPENAI_DEFAULT_MODEL_ID, OPENAI_PROVIDER_ID } from "./openai";
 
 /**
  * Static provider/model registry (T3 Code harness study P0-1).
@@ -111,6 +112,18 @@ export const MODEL_CATALOG: readonly ModelDescriptor[] = Object.freeze([
 		priceKey: BASETEN_DEFAULT_MODEL_ID,
 		capabilities: SHARED_CAPABILITIES,
 	} satisfies ModelDescriptor),
+	Object.freeze({
+		instanceId: OPENAI_PROVIDER_ID,
+		providerId: OPENAI_PROVIDER_ID,
+		modelId: OPENAI_DEFAULT_MODEL_ID,
+		contextWindowTokens: null,
+		maxOutputTokens: 8192,
+		supportsToolCalls: true,
+		supportsStreaming: false,
+		supportsReasoning: false,
+		priceKey: OPENAI_DEFAULT_MODEL_ID,
+		capabilities: SHARED_CAPABILITIES,
+	} satisfies ModelDescriptor),
 ]);
 
 const BY_PROVIDER: ReadonlyMap<string, ModelDescriptor> = new Map(
@@ -126,7 +139,7 @@ export function resolveModelDescriptor(providerId: string): ModelDescriptor {
 	if (descriptor === undefined) {
 		throw new PlatformError(
 			"MISSING_CONFIG",
-			"unknown inference provider; expected 'meta' or 'baseten'",
+			"unknown inference provider; expected 'meta', 'baseten' or 'openai'",
 		);
 	}
 	return descriptor;
