@@ -2,14 +2,14 @@
 
 | Field | Value |
 |---|---|
-| Status | **Design-only — no code** (no module, verifier, reader or tool exists) |
+| Status | **Bridge-backed trigger implemented (offline-verified)**; Prometheus `/metrics` enrichment and live vendor validation are follow-ups |
 | Free tier verified | 2026-10-31 (Uptime Kuma docs and upstream source) |
 | Auth | Prometheus API key in an `Authorization` header; inbound uses an unsigned webhook plus a bridge secret |
 | Inbound | Notification "Webhook" (unsigned, static headers only) → bridge → our HMAC webhook |
 | Read | Prometheus text endpoint `GET /metrics`; no supported REST API |
 | Writes | None in scope (no monitor, notification or settings mutation) |
 
-This page follows [`_template.md`](_template.md) and [`README.md`](README.md). Everything below is design; no Uptime Kuma code exists in this repository.
+This page follows [`_template.md`](_template.md) and [`README.md`](README.md). The operator bridge helper (`packages/integrations/src/uptime-kuma/bridge.ts`) is implemented for `DOWN` triggers over the generic signed transport (`source: "generic"`, `kind: "uptime_kuma_down"`, `fingerprint: "uptimekuma:<monitorId>:down"`). Prometheus `/metrics` enrichment and live vendor validation remain explicit follow-ups.
 
 ## 1. Role in the agent
 
@@ -84,9 +84,9 @@ Caps: one scrape per bundle; 100 items (shared contract); at most 5 allowlisted 
 
 | Item | Design |
 |---|---|
-| Module | `packages/integrations/src/uptime-kuma/` (design only) |
-| Source enum | Add `uptime_kuma` to `INCIDENT_SOURCES` in `packages/shared/src/types/incident.ts` in a **contract commit before any adapter** |
-| Transport | `verifyUptimeKumaBridgeSecret` and `normalizeUptimeKumaAlert` in the operator bridge; `signGenericDelivery` for our HMAC |
+| Module | `packages/integrations/src/uptime-kuma/bridge.ts` (bridge-backed trigger implemented; `/metrics` reader is a follow-up) |
+| Source enum | Uses `"generic"` (`kind: "uptime_kuma_down"`) through the signed generic transport; adding a dedicated `uptime_kuma` enum in `packages/shared/src/types/incident.ts` is deferred to the `/metrics` enrichment follow-up |
+| Transport | `verifyUptimeKumaBridgeSecret`, `normalizeUptimeKumaBridgeAlert`, `signGenericBridgeDelivery`, and `processUptimeKumaBridgeDelivery` in `packages/integrations/src/uptime-kuma/bridge.ts` |
 | Reader | `fetchUptimeKumaIncidentContext(deps, input)` with injected fetch, clock and Prometheus parser |
 | Tools | `uptimekuma.get_monitor_status` (`read_only`) only |
 | Risk bands | `read_only`; no notification, monitor or settings write exists |

@@ -73,3 +73,4 @@ export * from "./signoz/redact";
 export * from "./signoz/schemas";
 export * from "./signoz/tools";
 export * from "./signoz/webhook";
+export * from "./uptime-kuma/bridge";
