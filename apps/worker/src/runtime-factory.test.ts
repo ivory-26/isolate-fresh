@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
 	type AgentUsage,
 	CONNECTOR_TOOL_RISKS,
+	type CodexAppServerSpawnFn,
+	type CodexStdioTransport,
 	type SandboxToolBackend,
 	type TaskContext,
 	type ToolDecisionRecord,
@@ -10,6 +12,7 @@ import {
 import { PlatformError } from "@isolate/shared";
 import {
 	createBasetenRuntimeFactory,
+	createCodexRuntimeFactory,
 	createCustomAgentRuntimeFactory,
 	createMetaRuntimeFactory,
 	createOpenAIAgentRuntimeFactory,
@@ -410,5 +413,208 @@ describe("createTaskTools", () => {
 		});
 		expect(tools["sentry.list_issues"]).toBeUndefined();
 		expect(tools["repo.read_file"]).toBeDefined();
+	});
+});
+
+function createFakeCodexSpawner(
+	onRpc: (
+		msg: Record<string, unknown>,
+		emit: (payload: Record<string, unknown>) => void,
+	) => void,
+): CodexAppServerSpawnFn {
+	return () => {
+		const queue: string[] = [];
+		let notify: (() => void) | null = null;
+		let closed = false;
+		let resolveExit: ((code: number | null) => void) | null = null;
+		const exited = new Promise<number | null>((resolve) => {
+			resolveExit = resolve;
+		});
+		const emit = (payload: Record<string, unknown>): void => {
+			if (closed) return;
+			queue.push(`${JSON.stringify(payload)}\n`);
+			notify?.();
+			notify = null;
+		};
+		const finish = (): void => {
+			if (closed) return;
+			closed = true;
+			notify?.();
+			notify = null;
+			resolveExit?.(0);
+		};
+		let buf = "";
+		const transport: CodexStdioTransport = {
+			stdin: {
+				write(chunk) {
+					buf += chunk;
+					let idx = buf.indexOf("\n");
+					while (idx !== -1) {
+						const line = buf.slice(0, idx).replace(/\r$/, "");
+						buf = buf.slice(idx + 1);
+						if (line.length > 0) {
+							onRpc(JSON.parse(line) as Record<string, unknown>, emit);
+						}
+						idx = buf.indexOf("\n");
+					}
+				},
+				end: finish,
+			},
+			stdout: {
+				async *[Symbol.asyncIterator]() {
+					while (!closed || queue.length > 0) {
+						if (queue.length > 0) {
+							yield queue.shift() as string;
+							continue;
+						}
+						await new Promise<void>((r) => {
+							notify = r;
+						});
+					}
+				},
+			},
+			kill: finish,
+			exited,
+		};
+		return { transport, isolatedWorkingDir: "/tmp/codex-empty-cwd" };
+	};
+}
+
+describe("createCodexRuntimeFactory", () => {
+	test("fails closed without key or with unsupported model id", () => {
+		expect(() => createCodexRuntimeFactory({})).toThrow(
+			/CODEX_API_KEY or OPENAI_API_KEY/,
+		);
+		expect(() =>
+			createCodexRuntimeFactory({
+				CODEX_API_KEY: "test-codex-key",
+				CODEX_MODEL_ID: "not-a-codex-model",
+			}),
+		).toThrow(PlatformError);
+	});
+
+	test("runs with injected T3 Code app-server transport, preserves tool gating and records usage", async () => {
+		const spawnAppServer = createFakeCodexSpawner((msg, emit) => {
+			if (msg.method === "initialize") emit({ id: msg.id, result: {} });
+			else if (msg.method === "account/login/start")
+				emit({ id: msg.id, result: {} });
+			else if (msg.method === "thread/start")
+				emit({ id: msg.id, result: { thread: { id: "thr-1" } } });
+			else if (msg.method === "turn/start") {
+				emit({ id: msg.id, result: { turn: { id: "trn-1" } } });
+				emit({
+					id: 501,
+					method: "item/tool/call",
+					params: {
+						threadId: "thr-1",
+						turnId: "trn-1",
+						callId: "c1",
+						tool: "repo__read_file",
+						arguments: { path: "src/a.ts" },
+					},
+				});
+				emit({
+					id: 502,
+					method: "item/tool/call",
+					params: {
+						threadId: "thr-1",
+						turnId: "trn-1",
+						callId: "c2",
+						tool: "git__push_branch",
+						arguments: {},
+					},
+				});
+			} else if (msg.id === 502) {
+				emit({
+					method: "thread/tokenUsage/updated",
+					params: {
+						threadId: "thr-1",
+						turnId: "trn-1",
+						tokenUsage: {
+							total: {
+								inputTokens: 25,
+								cachedInputTokens: 0,
+								cacheWriteInputTokens: 0,
+								outputTokens: 7,
+								reasoningOutputTokens: 0,
+								totalTokens: 32,
+							},
+							last: {
+								inputTokens: 25,
+								cachedInputTokens: 0,
+								cacheWriteInputTokens: 0,
+								outputTokens: 7,
+								reasoningOutputTokens: 0,
+								totalTokens: 32,
+							},
+							modelContextWindow: null,
+						},
+					},
+				});
+				emit({
+					method: "turn/completed",
+					params: {
+						threadId: "thr-1",
+						turn: {
+							id: "trn-1",
+							status: "completed",
+							items: [
+								{
+									type: "agentMessage",
+									id: "m1",
+									text: "codex inspected",
+									delivery: null,
+									questions: null,
+								},
+							],
+							error: null,
+						},
+					},
+				});
+			}
+		});
+
+		const factory = createCodexRuntimeFactory(
+			{ CODEX_API_KEY: "test-codex-key" },
+			{ spawnAppServer },
+		);
+		const decisions: ToolDecisionRecord[] = [];
+		const usages: AgentUsage[] = [];
+		const runtime = factory({
+			caps,
+			sandboxBackend: backend,
+			toolContext: {
+				organizationId: SAMPLE_CONTEXT.organizationId,
+				taskId: SAMPLE_CONTEXT.taskId,
+				fileOwnership: SAMPLE_CONTEXT.fileOwnership,
+			},
+			onToolDecision(record) {
+				decisions.push(record);
+			},
+			onUsage(usage) {
+				usages.push(usage);
+			},
+		});
+
+		const text = await runtime.runTurn({
+			prompt: "Inspect src/a.ts",
+			context: SAMPLE_CONTEXT,
+			signal: new AbortController().signal,
+		});
+		expect(text).toBe("codex inspected");
+		expect(decisions.map((d) => [d.tool, d.outcome, d.reason])).toEqual([
+			["repo.read_file", "executed", null],
+			["git.push_branch", "denied", "APPROVAL_REQUIRED"],
+		]);
+		expect(usages).toEqual([
+			{
+				providerId: "codex",
+				modelId: "gpt-5.3-codex",
+				promptTokens: 25,
+				completionTokens: 7,
+				totalTokens: 32,
+				costUsd: null,
+			},
+		]);
 	});
 });

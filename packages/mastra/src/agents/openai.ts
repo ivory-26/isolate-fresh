@@ -1,4 +1,9 @@
 import { PlatformError } from "@isolate/shared";
+import {
+	MAX_MODEL_ID_LENGTH,
+	parseValidatedApiKey,
+	parseValidatedHttpsUrl,
+} from "./model-env";
 import type { OpenAICompatibleModelConfig } from "./types";
 
 /**
@@ -44,10 +49,6 @@ const SUPPORTED_MODEL_SET: ReadonlySet<string> = new Set(
 	OPENAI_SUPPORTED_MODEL_IDS,
 );
 
-const MAX_URL_LENGTH = 2048;
-const MAX_MODEL_ID_LENGTH = 200;
-const CONTROL_CHAR_PATTERN = /[\r\n\0]/;
-
 export function isSupportedOpenAIModelId(
 	modelId: string,
 ): modelId is SupportedOpenAIModelId {
@@ -62,20 +63,11 @@ export function isSupportedOpenAIModelId(
 export function openaiModelConfig(
 	env: Record<string, string | undefined>,
 ): OpenAICompatibleModelConfig {
-	const rawKey = env.OPENAI_API_KEY;
-	if (rawKey === undefined || rawKey.trim() === "") {
-		throw new PlatformError(
-			"MISSING_CONFIG",
-			"OPENAI_API_KEY is required when INFERENCE_PROVIDER=openai",
-		);
-	}
-	if (CONTROL_CHAR_PATTERN.test(rawKey)) {
-		throw new PlatformError(
-			"VALIDATION_FAILED",
-			"OPENAI_API_KEY must not contain control characters",
-		);
-	}
-	const apiKey = rawKey.trim();
+	const apiKey = parseValidatedApiKey(
+		env.OPENAI_API_KEY,
+		"OPENAI_API_KEY",
+		"OPENAI_API_KEY is required when INFERENCE_PROVIDER=openai",
+	);
 
 	const requestedModel = env.OPENAI_MODEL_ID?.trim();
 	const modelId =
@@ -92,38 +84,11 @@ export function openaiModelConfig(
 		);
 	}
 
-	const rawUrl = env.OPENAI_BASE_URL?.trim();
-	const url =
-		rawUrl !== undefined && rawUrl !== ""
-			? rawUrl.replace(/\/+$/, "")
-			: OPENAI_DEFAULT_BASE_URL;
-	if (url.length > MAX_URL_LENGTH) {
-		throw new PlatformError(
-			"VALIDATION_FAILED",
-			`OPENAI_BASE_URL must be at most ${MAX_URL_LENGTH} characters`,
-		);
-	}
-	let parsed: URL;
-	try {
-		parsed = new URL(url);
-	} catch {
-		throw new PlatformError(
-			"VALIDATION_FAILED",
-			"OPENAI_BASE_URL must be a valid https URL",
-		);
-	}
-	if (
-		parsed.protocol !== "https:" ||
-		parsed.username !== "" ||
-		parsed.password !== "" ||
-		parsed.search !== "" ||
-		parsed.hash !== ""
-	) {
-		throw new PlatformError(
-			"VALIDATION_FAILED",
-			"OPENAI_BASE_URL must be an https URL without embedded credentials",
-		);
-	}
+	const url = parseValidatedHttpsUrl(
+		env.OPENAI_BASE_URL,
+		OPENAI_DEFAULT_BASE_URL,
+		"OPENAI_BASE_URL",
+	);
 
 	return {
 		providerId: OPENAI_PROVIDER_ID,

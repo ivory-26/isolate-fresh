@@ -1,5 +1,7 @@
 export * from "./agents/baseten";
 export * from "./agents/byo-agent";
+export * from "./agents/codex";
+export * from "./agents/codex-protocol";
 export * from "./agents/failure";
 export * from "./agents/meta";
 export * from "./agents/openai";

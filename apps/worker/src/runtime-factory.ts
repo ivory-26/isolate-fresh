@@ -1,9 +1,13 @@
 import {
 	type ByoAgentAdapter,
 	basetenModelConfig,
+	CODEX_PROVIDER_ID,
+	type CodexAppServerSpawnFn,
 	type CodingAgentRuntimeFactory,
 	type CodingAgentRuntimeFactoryOptions,
+	codexModelConfig,
 	createByoAgentRuntime,
+	createCodexByoAgentAdapter,
 	createMastraAgentRuntime,
 	createRiskTablePolicy,
 	createSandboxToolImplementations,
@@ -66,6 +70,17 @@ export type OpenAIRuntimeFactoryOptions = {
 };
 
 export type BasetenRuntimeFactoryOptions = OpenAIRuntimeFactoryOptions;
+
+export type CodexRuntimeFactoryOptions = Omit<
+	OpenAIRuntimeFactoryOptions,
+	"fetchImpl"
+> & {
+	/**
+	 * Optional Codex app-server spawner for offline tests; production leaves
+	 * this unset so `spawnCodexAppServerProcess` runs `codex app-server`.
+	 */
+	spawnAppServer?: CodexAppServerSpawnFn;
+};
 
 /**
  * Per-worker connector binding. The implementations resolve the organization
@@ -217,6 +232,37 @@ export function createOpenAIAgentRuntimeFactory(
 	options: OpenAIRuntimeFactoryOptions = {},
 ): CodingAgentRuntimeFactory {
 	return createOpenAIRuntimeFactory(openaiModelConfig(env), options);
+}
+
+/**
+ * T3 Code (`pingdotgg/t3code`) Codex app-server runtime factory (Issue #2).
+ * Validates config + catalog descriptor, isolates Codex to read-only + empty
+ * temp home, and delegates all repo/connector tools through `createTaskTools`.
+ */
+export function createCodexRuntimeFactory(
+	env: Record<string, string | undefined>,
+	options: CodexRuntimeFactoryOptions = {},
+): CodingAgentRuntimeFactory {
+	resolveModelDescriptor(CODEX_PROVIDER_ID);
+	const config = codexModelConfig(env);
+	const adapter = createCodexByoAgentAdapter(config, {
+		instructions: INSTRUCTIONS,
+		...(options.agentId === undefined ? {} : { agentId: options.agentId }),
+		...(options.agentName === undefined
+			? {}
+			: { agentName: options.agentName }),
+		...(options.spawnAppServer === undefined
+			? {}
+			: { spawnAppServer: options.spawnAppServer }),
+	});
+	return createCustomAgentRuntimeFactory(adapter, {
+		...(options.priceTable === undefined
+			? {}
+			: { priceTable: options.priceTable }),
+		...(options.connectorTools === undefined
+			? {}
+			: { connectorTools: options.connectorTools }),
+	});
 }
 
 /**
