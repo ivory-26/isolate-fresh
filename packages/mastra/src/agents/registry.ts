@@ -1,8 +1,12 @@
 import { PlatformError } from "@isolate/shared";
 import { BASETEN_DEFAULT_MODEL_ID, BASETEN_PROVIDER_ID } from "./baseten";
-import { CODEX_DEFAULT_MODEL_ID, CODEX_PROVIDER_ID } from "./codex";
 import { META_MODEL_ID, META_PROVIDER_ID } from "./meta";
-import { OPENAI_DEFAULT_MODEL_ID, OPENAI_PROVIDER_ID } from "./openai";
+import {
+	CODEX_DEFAULT_MODEL_ID,
+	CODEX_PROVIDER_ID,
+	OPENAI_DEFAULT_MODEL_ID,
+	OPENAI_PROVIDER_ID,
+} from "./model-env";
 
 /**
  * Static provider/model registry (T3 Code harness study P0-1).

@@ -4,6 +4,47 @@ import { PlatformError } from "@isolate/shared";
 export const MAX_MODEL_URL_LENGTH = 2048;
 export const MAX_MODEL_ID_LENGTH = 200;
 export const CONTROL_CHAR_PATTERN = /[\r\n\0]/;
+export const MODEL_ID_PATTERN = /^[a-zA-Z0-9._:-]+$/;
+
+/** Leaf provider identity constants shared to avoid circular runtime/registry imports. */
+export const OPENAI_PROVIDER_ID = "openai";
+export const OPENAI_DEFAULT_MODEL_ID = "gpt-4.1-mini";
+export const CODEX_PROVIDER_ID = "codex";
+export const CODEX_DEFAULT_MODEL_ID = "gpt-5.3-codex";
+
+/**
+ * Checks model identifier syntax without maintaining a hardcoded vendor list.
+ * Allows letters, digits, dots, underscores, colons, and hyphens only.
+ */
+export function isValidModelIdSyntax(modelId: string): boolean {
+	return (
+		modelId.length > 0 &&
+		modelId.length <= MAX_MODEL_ID_LENGTH &&
+		!CONTROL_CHAR_PATTERN.test(modelId) &&
+		MODEL_ID_PATTERN.test(modelId)
+	);
+}
+
+/**
+ * Resolves an optional model override from env or falls back to `defaultModelId`.
+ * Fails closed without echoing raw environment values.
+ */
+export function parseValidatedModelId(
+	rawModelId: string | undefined,
+	defaultModelId: string,
+	envVarName: string,
+): string {
+	const trimmed = rawModelId?.trim();
+	const modelId =
+		trimmed !== undefined && trimmed !== "" ? trimmed : defaultModelId;
+	if (!isValidModelIdSyntax(modelId)) {
+		throw new PlatformError(
+			"VALIDATION_FAILED",
+			`${envVarName} must be a valid model identifier`,
+		);
+	}
+	return modelId;
+}
 
 /**
  * Validates a required API key from server-side environment without echoing

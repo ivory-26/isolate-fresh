@@ -191,7 +191,7 @@ describe("inference provider selection", () => {
 			selectRuntimeFactory({
 				INFERENCE_PROVIDER: "openai",
 				OPENAI_API_KEY: "test-openai-key",
-				OPENAI_MODEL_ID: "not-supported",
+				OPENAI_MODEL_ID: "invalid/model",
 			}),
 		).toThrow(/OPENAI_MODEL_ID/);
 
@@ -242,6 +242,17 @@ describe("inference provider selection", () => {
 			signal: new AbortController().signal,
 		});
 		expect(text).toBe("selected ok");
+
+		const lunaFactory = selectRuntimeFactory(
+			{
+				INFERENCE_PROVIDER: "openai",
+				OPENAI_API_KEY: "test-openai-key",
+				OPENAI_MODEL_ID: "gpt-6-luna",
+			},
+			undefined,
+			{ fetchImpl },
+		);
+		expect(typeof lunaFactory).toBe("function");
 	});
 
 	test("codex requires key, validates model id, and runs with injected T3 Code app-server transport", async () => {
@@ -252,9 +263,21 @@ describe("inference provider selection", () => {
 			selectRuntimeFactory({
 				INFERENCE_PROVIDER: "codex",
 				CODEX_API_KEY: "test-codex-key",
-				CODEX_MODEL_ID: "unsupported-codex",
+				CODEX_MODEL_ID: "invalid/codex",
 			}),
 		).toThrow(/CODEX_MODEL_ID/);
+
+		expect(
+			typeof selectRuntimeFactory(
+				{
+					INFERENCE_PROVIDER: "codex",
+					CODEX_API_KEY: "test-codex-key",
+					CODEX_MODEL_ID: "gpt-6-luna",
+				},
+				undefined,
+				{ spawnCodexAppServer: () => ({}) as never },
+			),
+		).toBe("function");
 
 		const spawnCodexAppServer: CodexAppServerSpawnFn = () => {
 			const queue: string[] = [];

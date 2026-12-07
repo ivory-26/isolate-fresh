@@ -14,11 +14,14 @@ import {
 } from "./codex-protocol";
 import { isAbortLikeError } from "./failure";
 import {
+	CODEX_DEFAULT_MODEL_ID,
+	CODEX_PROVIDER_ID,
 	CONTROL_CHAR_PATTERN,
-	MAX_MODEL_ID_LENGTH,
+	isValidModelIdSyntax,
 	parseValidatedApiKey,
 	parseValidatedHttpsUrl,
 } from "./model-env";
+import { createWireToolNameMaps } from "./wire-tools";
 
 /**
  * Official OpenAI Codex App-Server adapter (`pingdotgg/t3code` protocol parity,
@@ -35,8 +38,7 @@ import {
  * (`item/tool/call`).
  */
 
-export const CODEX_PROVIDER_ID = "codex";
-export const CODEX_DEFAULT_MODEL_ID = "gpt-5.3-codex";
+export { CODEX_DEFAULT_MODEL_ID, CODEX_PROVIDER_ID };
 export const CODEX_DEFAULT_BASE_URL = DEFAULT_CODEX_BASE_URL;
 export const CODEX_DEFAULT_BINARY_PATH = "codex";
 const MAX_BINARY_PATH_LENGTH = 512;
@@ -46,7 +48,7 @@ const CODEX_ISOLATED_INSTRUCTIONS = [
 	"Use only the provided dynamic tools; never attempt host shell execution, file writes outside tools, or reading environment variables.",
 ].join("\n");
 
-/** Explicit allowlist of Codex / OpenAI coding models verified for app-server runs. */
+/** Known Codex / OpenAI coding model presets (syntax validation permits any valid model ID). */
 export const CODEX_SUPPORTED_MODEL_IDS = Object.freeze([
 	"gpt-5.3-codex",
 	"gpt-5.3-codex-spark",
@@ -64,42 +66,37 @@ export const CODEX_SUPPORTED_MODEL_IDS = Object.freeze([
 	"gpt-5",
 	"gpt-4.1",
 	"gpt-4.1-mini",
+	"gpt-6-luna",
+	"gpt-6-sol",
 	"o3",
 	"o4-mini",
 ] as const);
 
-export type SupportedCodexModelId = (typeof CODEX_SUPPORTED_MODEL_IDS)[number];
-
-const SUPPORTED_CODEX_MODEL_SET: ReadonlySet<string> = new Set(
-	CODEX_SUPPORTED_MODEL_IDS,
-);
+export type SupportedCodexModelId = string;
 
 /** Alias table adopted from `pingdotgg/t3code` (`packages/contracts/src/model.ts`). */
-const CODEX_MODEL_ALIASES: Readonly<Record<string, SupportedCodexModelId>> =
-	Object.freeze({
-		"5.3": "gpt-5.3-codex",
-		"gpt-5.3": "gpt-5.3-codex",
-		"5.3-spark": "gpt-5.3-codex-spark",
-		"gpt-5.3-spark": "gpt-5.3-codex-spark",
-		"5.4": "gpt-5.4",
-	});
+const CODEX_MODEL_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+	"5.3": "gpt-5.3-codex",
+	"gpt-5.3": "gpt-5.3-codex",
+	"5.3-spark": "gpt-5.3-codex-spark",
+	"gpt-5.3-spark": "gpt-5.3-codex-spark",
+	"5.4": "gpt-5.4",
+});
 
-export function isSupportedCodexModelId(
-	modelId: string,
-): modelId is SupportedCodexModelId {
-	return SUPPORTED_CODEX_MODEL_SET.has(modelId);
+export function isSupportedCodexModelId(modelId: string): boolean {
+	return isValidModelIdSyntax(modelId);
 }
 
-export function resolveCodexModelId(raw: string): SupportedCodexModelId | null {
+export function resolveCodexModelId(raw: string): string | null {
 	const trimmed = raw.trim();
-	if (trimmed === "" || trimmed.length > MAX_MODEL_ID_LENGTH) return null;
-	if (isSupportedCodexModelId(trimmed)) return trimmed;
-	return CODEX_MODEL_ALIASES[trimmed] ?? null;
+	if (trimmed === "") return null;
+	const aliased = CODEX_MODEL_ALIASES[trimmed] ?? trimmed;
+	return isValidModelIdSyntax(aliased) ? aliased : null;
 }
 
 export type CodexModelConfig = {
 	readonly providerId: typeof CODEX_PROVIDER_ID;
-	readonly modelId: SupportedCodexModelId;
+	readonly modelId: string;
 	readonly url: string;
 	readonly apiKey: string;
 	readonly binaryPath: string;
@@ -131,7 +128,7 @@ export function codexModelConfig(
 	if (modelId === null) {
 		throw new PlatformError(
 			"VALIDATION_FAILED",
-			"CODEX_MODEL_ID must be a supported Codex model",
+			"CODEX_MODEL_ID must be a valid model identifier",
 		);
 	}
 
@@ -177,11 +174,6 @@ export type CodexDynamicToolCatalog = {
 	readonly wireToToolName: ReadonlyMap<string, string>;
 };
 
-function sanitizeWireToolName(name: string): string {
-	const replaced = name.replace(/[^a-zA-Z0-9_-]/g, "__");
-	return replaced.length > 0 ? replaced : "tool";
-}
-
 function toToolInputJsonSchema(rawSchema: unknown): Record<string, unknown> {
 	if (rawSchema !== null && rawSchema !== undefined) {
 		try {
@@ -216,21 +208,16 @@ function toToolInputJsonSchema(rawSchema: unknown): Record<string, unknown> {
 export function buildCodexDynamicTools(
 	tools: WiredToolCollection,
 ): CodexDynamicToolCatalog {
+	const entries = Object.entries(tools).filter(
+		([, tool]) => tool !== undefined,
+	);
+	const { wireToCanonical, canonicalToWire } = createWireToolNameMaps(
+		entries.map(([toolName]) => toolName),
+	);
 	const specs: CodexDynamicToolSpec[] = [];
-	const wireToToolName = new Map<string, string>();
-	const usedWireNames = new Set<string>();
 
-	for (const [toolName, tool] of Object.entries(tools)) {
-		if (tool === undefined) continue;
-		const baseWire = sanitizeWireToolName(toolName);
-		let wireName = baseWire;
-		let suffix = 2;
-		while (usedWireNames.has(wireName)) {
-			wireName = `${baseWire}_${suffix++}`;
-		}
-		usedWireNames.add(wireName);
-		wireToToolName.set(wireName, toolName);
-		wireToToolName.set(toolName, toolName);
+	for (const [toolName, tool] of entries) {
+		const wireName = canonicalToWire.get(toolName) ?? toolName;
 		specs.push({
 			type: "function",
 			name: wireName,
@@ -242,7 +229,7 @@ export function buildCodexDynamicTools(
 		});
 	}
 
-	return { specs, wireToToolName };
+	return { specs, wireToToolName: wireToCanonical };
 }
 
 export type CodexAppServerSpawnFn = (input: {

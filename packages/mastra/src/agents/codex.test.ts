@@ -157,7 +157,7 @@ describe("codexModelConfig", () => {
 		).toBe("codex-primary");
 	});
 
-	test("resolves supported Codex model overrides and T3 Code aliases", () => {
+	test("resolves flexible Codex model overrides and T3 Code aliases", () => {
 		const config = codexModelConfig({
 			CODEX_API_KEY: TEST_KEY,
 			CODEX_MODEL_ID: "5.3-spark",
@@ -169,8 +169,18 @@ describe("codexModelConfig", () => {
 		expect(config.binaryPath).toBe("/usr/local/bin/codex");
 		expect(resolveCodexModelId("5.3")).toBe("gpt-5.3-codex");
 		expect(resolveCodexModelId("5.4")).toBe("gpt-5.4");
+		expect(resolveCodexModelId("gpt-6-luna")).toBe("gpt-6-luna");
 		expect(isSupportedCodexModelId("gpt-5.3-codex")).toBe(true);
-		expect(isSupportedCodexModelId("arbitrary-model")).toBe(false);
+		expect(isSupportedCodexModelId("gpt-6-luna")).toBe(true);
+		expect(isSupportedCodexModelId("custom.model:v1")).toBe(true);
+		expect(isSupportedCodexModelId("invalid/model")).toBe(false);
+		expect(isSupportedCodexModelId("bad model")).toBe(false);
+
+		const lunaConfig = codexModelConfig({
+			CODEX_API_KEY: TEST_KEY,
+			CODEX_MODEL_ID: "gpt-6-luna",
+		});
+		expect(lunaConfig.modelId).toBe("gpt-6-luna");
 	});
 
 	test("missing or blank key fails closed with MISSING_CONFIG", () => {
@@ -189,7 +199,7 @@ describe("codexModelConfig", () => {
 		}
 	});
 
-	test("rejects control chars, unallowlisted models, and invalid URLs without echoing secrets", () => {
+	test("rejects control chars, malformed model ids, and invalid URLs without echoing secrets", () => {
 		const badSecret = "bad-codex-secret\r\ninjected";
 		expect(() => codexModelConfig({ CODEX_API_KEY: badSecret })).toThrow(
 			PlatformError,

@@ -28,9 +28,11 @@ There is **no boot-time network call** and **no silent fallback** between `meta`
 
 ### Configuration and credential type
 
-- **API:** Official OpenAI Chat Completions API (`https://api.openai.com/v1` by default, HTTPS only).
+- **API:** Official OpenAI Responses API (`/v1/responses`) and Chat Completions API (`/v1/chat/completions`) (`https://api.openai.com/v1` by default, HTTPS only).
 - **Credential type:** Server-side **OpenAI API key** (`OPENAI_API_KEY`) provisioned for your operator-controlled deployment in the deployment secret manager. Do **not** use consumer/ChatGPT session tokens or browser cookies.
-- **Supported models (`OPENAI_MODEL_ID`):** Defaults to `gpt-4.1-mini`. Allowed values are constrained to the explicit catalog allowlist in `packages/mastra/src/agents/openai.ts` (`gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-4o`, `gpt-4o-mini`, `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5.1`, `gpt-5.2`, `gpt-5.3-codex`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, `o3`, `o3-mini`, `o4-mini`). Any unallowlisted or malformed value fails closed with `VALIDATION_FAILED`.
+- **Flexible model selection (`OPENAI_MODEL_ID`):** Defaults to `gpt-4.1-mini`. Any valid OpenAI model identifier matching `^[a-zA-Z0-9._:-]+$` (<= 200 chars, e.g., `gpt-4.1-mini`, `gpt-5.3-codex`, `gpt-6-luna`, fine-tuned IDs) is accepted; malformed identifiers containing spaces, slashes, or control characters fail closed with `VALIDATION_FAILED`.
+- **API mode (`OPENAI_API_MODE`):** Defaults to `auto` (`responses` for GPT-6+ / Codex / `computer-use` models; `chat` otherwise) or can be pinned explicitly to `responses` or `chat`.
+- **Wire tool mapping:** Canonical Isolate tool names (`repo.read_file`, `git.push_branch`, etc.) are mapped on the wire to `^[a-zA-Z0-9_-]+$` (`repo__read_file`, `git__push_branch`) while policy decisions and audit records retain canonical names.
 - **Optional endpoint override (`OPENAI_BASE_URL`):** Must be a valid `https://` URL without embedded credentials, query strings, or fragments (`<= 2048` characters). Request-selected endpoints from task payloads or browser input are never accepted.
 
 ---
@@ -42,7 +44,7 @@ Modeled on [`pingdotgg/t3code`](https://github.com/pingdotgg/t3code)'s `codex ap
 - **Runtime protocol:** Spawns `@openai/codex` (`codex app-server --listen stdio://`), completes `initialize` / `initialized`, authenticates via JSON-RPC `account/login/start` (`{ type: "apiKey", apiKey }`), starts a thread in `sandbox: "read-only"` + `approvalPolicy: "never"` + `ephemeral: true`, and bridges `WiredToolCollection` as `dynamicTools` (`item/tool/call`).
 - **Host isolation:** Runs with an ephemeral temp `CODEX_HOME`, an empty temp `cwd`, host secrets scrubbed from the child environment, and native connectors/plugins/apps/hooks/multi-agent disabled in `config.toml`. Direct host command or file-change approval requests fail closed (`decline` / `denied`), forcing repository actions through Isolate's `createTaskTools` / `SandboxToolBackend` boundary.
 - **Credential type:** Official API key via `CODEX_API_KEY` (or explicit `OPENAI_API_KEY` fallback only when `INFERENCE_PROVIDER=codex`). Consumer/ChatGPT browser session cookies are rejected/out of scope.
-- **Supported models (`CODEX_MODEL_ID`):** Defaults to `gpt-5.3-codex`. Allowlisted models and T3 Code aliases (`5.3`, `5.3-spark`, `5.4`, `gpt-5.3-codex`, `gpt-5.3-codex-spark`, `gpt-5.2-codex`, `gpt-5.1-codex`, `gpt-5.1-codex-max`, `gpt-5.1-codex-mini`, `gpt-5-codex`, `codex-mini-latest`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.2`, `gpt-5.1`, `gpt-5`, `gpt-4.1`, `gpt-4.1-mini`, `o3`, `o4-mini`) are validated in `packages/mastra/src/agents/codex.ts`.
+- **Flexible model selection (`CODEX_MODEL_ID`):** Defaults to `gpt-5.3-codex`. Supports T3 Code aliases (`5.3`, `5.3-spark`, `5.4`) and any valid model identifier matching `^[a-zA-Z0-9._:-]+$` (e.g., `gpt-5.3-codex`, `gpt-6-luna`, `gpt-4.1-mini`); malformed values fail closed with `VALIDATION_FAILED` in `packages/mastra/src/agents/codex.ts`.
 - **Optional overrides:** `CODEX_BASE_URL` (strict `https://` URL without credentials/query/hash) and `CODEX_BINARY_PATH` (default `codex`).
 - **Usage & failure mapping:** Uses T3 Code delta accumulation (`thread/tokenUsage/updated` total vs `last` breakdown) and normalizes Codex `codexErrorInfo` / HTTP errors into sanitized `PlatformError`s with `cost_usd: null` unless `COST_PRICE_TABLE` supplies a price entry.
 

@@ -9,6 +9,7 @@ export * from "./agents/openai-transport";
 export * from "./agents/registry";
 export * from "./agents/runtime";
 export * from "./agents/types";
+export * from "./agents/wire-tools";
 export * from "./tools/connector-tools";
 export * from "./tools/ownership";
 export * from "./tools/policy";

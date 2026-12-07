@@ -12,7 +12,9 @@ import {
 	createRiskTablePolicy,
 	createSandboxToolImplementations,
 	defineCodingAgent,
+	mapToolsToWireNames,
 	metaModelConfig,
+	OPENAI_PROVIDER_ID,
 	type OpenAICompatibleModelConfig,
 	openaiModelConfig,
 	resolveModelDescriptor,
@@ -169,11 +171,19 @@ export function createOpenAIRuntimeFactory(
 							: { connectorTools: options.connectorTools }),
 					})
 				: undefined;
+		const mappedTools =
+			tools !== undefined && model.providerId === OPENAI_PROVIDER_ID
+				? mapToolsToWireNames(tools)
+				: undefined;
 		const agent = defineCodingAgent(model, {
 			id: agentId,
 			name: agentName,
 			instructions: INSTRUCTIONS,
-			...(tools === undefined ? {} : { tools }),
+			...(mappedTools !== undefined
+				? { tools: mappedTools.tools, sanitizeToolNames: false }
+				: tools === undefined
+					? {}
+					: { tools }),
 			...(factoryOptions.caps === undefined
 				? {}
 				: { maxSteps: factoryOptions.caps.maxSteps }),
@@ -186,6 +196,9 @@ export function createOpenAIRuntimeFactory(
 			name: agentName,
 			capabilities: descriptor.capabilities,
 			model: modelIdentity,
+			...(mappedTools === undefined
+				? {}
+				: { toolNameMap: mappedTools.wireToCanonical }),
 			...(factoryOptions.caps === undefined
 				? {}
 				: { caps: factoryOptions.caps }),

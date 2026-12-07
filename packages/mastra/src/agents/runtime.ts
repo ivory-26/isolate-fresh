@@ -165,6 +165,8 @@ export type MastraAgentRuntimeOptions = {
 	priceTable?: UsagePriceTable;
 	/** Honest capabilities from the descriptor; defaults to none advertised. */
 	capabilities?: ProviderCapabilities;
+	/** Optional wire-to-canonical tool name map used to record canonical audit names. */
+	toolNameMap?: ReadonlyMap<string, string>;
 };
 
 export type MastraAgentRuntime = CodingAgentRuntime & {
@@ -313,7 +315,10 @@ export function mapUsage(
  * form and a flattened `toolName`/`name` so provider drift cannot silently
  * drop names; only names are retained — args and payloads are discarded.
  */
-export function toolNamesFrom(toolCalls: unknown): string[] {
+export function toolNamesFrom(
+	toolCalls: unknown,
+	toolNameMap?: ReadonlyMap<string, string>,
+): string[] {
 	if (!Array.isArray(toolCalls)) return [];
 	const names: string[] = [];
 	for (const entry of toolCalls) {
@@ -324,10 +329,11 @@ export function toolNamesFrom(toolCalls: unknown): string[] {
 			typeof chunk.payload === "object" && chunk.payload !== null
 				? (chunk.payload as Record<string, unknown>)
 				: undefined;
-		const candidate =
+		const rawCandidate =
 			chunk.toolName ?? chunk.name ?? payload?.toolName ?? payload?.name;
-		if (typeof candidate !== "string" || candidate.length === 0) continue;
-		names.push(candidate.slice(0, MAX_TOOL_NAME_LENGTH));
+		if (typeof rawCandidate !== "string" || rawCandidate.length === 0) continue;
+		const resolved = toolNameMap?.get(rawCandidate) ?? rawCandidate;
+		names.push(resolved.slice(0, MAX_TOOL_NAME_LENGTH));
 	}
 	return names;
 }
@@ -453,7 +459,7 @@ export function createMastraAgentRuntime(
 				const finished: AgentTurnRecord = {
 					turn,
 					status: "finished",
-					toolCalls: toolNamesFrom(result.toolCalls),
+					toolCalls: toolNamesFrom(result.toolCalls, options.toolNameMap),
 					summary: result.text === "" ? null : limitSummary(result.text),
 					usage,
 				};

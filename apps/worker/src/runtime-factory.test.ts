@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+	type AgentTurnRecord,
 	type AgentUsage,
 	CONNECTOR_TOOL_RISKS,
 	type CodexAppServerSpawnFn,
@@ -123,7 +124,7 @@ const SAMPLE_CONTEXT: TaskContext = {
 };
 
 describe("createOpenAIAgentRuntimeFactory", () => {
-	test("fails closed without key or with unsupported model id", () => {
+	test("fails closed without key or with malformed model id", () => {
 		expect(() => createOpenAIAgentRuntimeFactory({})).toThrow(/OPENAI_API_KEY/);
 		expect(() =>
 			createOpenAIAgentRuntimeFactory({
@@ -152,14 +153,14 @@ describe("createOpenAIAgentRuntimeFactory", () => {
 										id: "call_read",
 										type: "function",
 										function: {
-											name: "repo.read_file",
+											name: "repo__read_file",
 											arguments: JSON.stringify({ path: "src/a.ts" }),
 										},
 									},
 									{
 										id: "call_push",
 										type: "function",
-										function: { name: "git.push_branch", arguments: "{}" },
+										function: { name: "git__push_branch", arguments: "{}" },
 									},
 								],
 							},
@@ -186,6 +187,7 @@ describe("createOpenAIAgentRuntimeFactory", () => {
 			{ fetchImpl },
 		);
 		const decisions: ToolDecisionRecord[] = [];
+		const records: AgentTurnRecord[] = [];
 		const usages: AgentUsage[] = [];
 		const runtime = factory({
 			caps: { maxOutputTokensPerTurn: 64, maxTaskTokens: 512, maxSteps: 3 },
@@ -197,6 +199,9 @@ describe("createOpenAIAgentRuntimeFactory", () => {
 			},
 			onToolDecision(record) {
 				decisions.push(record);
+			},
+			async onRecord(record) {
+				records.push(record);
 			},
 			onUsage(usage) {
 				usages.push(usage);
@@ -213,9 +218,87 @@ describe("createOpenAIAgentRuntimeFactory", () => {
 			["repo.read_file", "executed", null],
 			["git.push_branch", "denied", "APPROVAL_REQUIRED"],
 		]);
+		expect(records[0]?.toolCalls).toEqual([
+			"repo.read_file",
+			"git.push_branch",
+		]);
 		expect(usages).toHaveLength(1);
 		expect(usages[0]?.providerId).toBe("openai");
 		expect(usages[0]?.costUsd).toBeNull();
+	});
+
+	test("routes flexible model gpt-6-luna to /responses with sanitized wire tools", async () => {
+		const urls: string[] = [];
+		let callCount = 0;
+		const fetchImpl = (async (input: string | URL | Request) => {
+			urls.push(String(input));
+			callCount += 1;
+			if (callCount === 1) {
+				return Response.json({
+					id: "resp-worker-1",
+					model: "gpt-6-luna",
+					status: "completed",
+					output: [
+						{
+							type: "function_call",
+							call_id: "fc_read",
+							name: "repo__read_file",
+							arguments: JSON.stringify({ path: "src/a.ts" }),
+						},
+					],
+					usage: { input_tokens: 40, output_tokens: 15, total_tokens: 55 },
+				});
+			}
+			return Response.json({
+				id: "resp-worker-2",
+				model: "gpt-6-luna",
+				status: "completed",
+				output: [
+					{
+						type: "message",
+						content: [{ type: "output_text", text: "luna inspected" }],
+					},
+				],
+				usage: { input_tokens: 70, output_tokens: 8, total_tokens: 78 },
+			});
+		}) as unknown as typeof fetch;
+
+		const factory = createOpenAIAgentRuntimeFactory(
+			{ OPENAI_API_KEY: "test-openai-key", OPENAI_MODEL_ID: "gpt-6-luna" },
+			{ fetchImpl },
+		);
+		const decisions: ToolDecisionRecord[] = [];
+		const records: AgentTurnRecord[] = [];
+		const runtime = factory({
+			caps: { maxOutputTokensPerTurn: 64, maxTaskTokens: 512, maxSteps: 3 },
+			sandboxBackend: backend,
+			toolContext: {
+				organizationId: SAMPLE_CONTEXT.organizationId,
+				taskId: SAMPLE_CONTEXT.taskId,
+				fileOwnership: SAMPLE_CONTEXT.fileOwnership,
+			},
+			onToolDecision(record) {
+				decisions.push(record);
+			},
+			async onRecord(record) {
+				records.push(record);
+			},
+		});
+
+		const text = await runtime.runTurn({
+			prompt: "Inspect src/a.ts",
+			context: SAMPLE_CONTEXT,
+			signal: new AbortController().signal,
+		});
+		expect(text).toBe("luna inspected");
+		expect(urls).toEqual([
+			"https://api.openai.com/v1/responses",
+			"https://api.openai.com/v1/responses",
+		]);
+		expect(decisions.map((d) => [d.tool, d.outcome])).toEqual([
+			["repo.read_file", "executed"],
+		]);
+		expect(records[0]?.toolCalls).toEqual(["repo.read_file"]);
 	});
 
 	test("normalizes provider error responses through PlatformError", async () => {
@@ -481,16 +564,22 @@ function createFakeCodexSpawner(
 }
 
 describe("createCodexRuntimeFactory", () => {
-	test("fails closed without key or with unsupported model id", () => {
+	test("fails closed without key or with malformed model id and accepts flexible models", () => {
 		expect(() => createCodexRuntimeFactory({})).toThrow(
 			/CODEX_API_KEY or OPENAI_API_KEY/,
 		);
 		expect(() =>
 			createCodexRuntimeFactory({
 				CODEX_API_KEY: "test-codex-key",
-				CODEX_MODEL_ID: "not-a-codex-model",
+				CODEX_MODEL_ID: "invalid/codex-model",
 			}),
 		).toThrow(PlatformError);
+		expect(
+			typeof createCodexRuntimeFactory({
+				CODEX_API_KEY: "test-codex-key",
+				CODEX_MODEL_ID: "gpt-6-luna",
+			}),
+		).toBe("function");
 	});
 
 	test("runs with injected T3 Code app-server transport, preserves tool gating and records usage", async () => {

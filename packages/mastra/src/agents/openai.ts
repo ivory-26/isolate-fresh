@@ -1,8 +1,11 @@
 import { PlatformError } from "@isolate/shared";
 import {
-	MAX_MODEL_ID_LENGTH,
+	isValidModelIdSyntax,
+	OPENAI_DEFAULT_MODEL_ID,
+	OPENAI_PROVIDER_ID,
 	parseValidatedApiKey,
 	parseValidatedHttpsUrl,
+	parseValidatedModelId,
 } from "./model-env";
 import type { OpenAICompatibleModelConfig } from "./types";
 
@@ -11,17 +14,21 @@ import type { OpenAICompatibleModelConfig } from "./types";
  *
  * Uses server-side operator credentials (`OPENAI_API_KEY`) against OpenAI's
  * official HTTPS API (`https://api.openai.com/v1` by default). Model selection
- * is constrained to an explicit allowlist of supported coding/chat models so
- * unsupported or arbitrary model identifiers fail closed.
+ * validates identifier syntax (`^[a-zA-Z0-9._:-]+$`) rather than pinning a
+ * closed allowlist, and routes GPT-6/Codex models (or `OPENAI_API_MODE=responses`)
+ * through OpenAI's Responses API cleanly.
  *
  * Consumer-session tokens, browser automation and request-selected endpoints
  * are out of scope.
  */
-export const OPENAI_PROVIDER_ID = "openai";
-export const OPENAI_DEFAULT_MODEL_ID = "gpt-4.1-mini";
+export { OPENAI_DEFAULT_MODEL_ID, OPENAI_PROVIDER_ID };
 export const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
 
-/** Explicit allowlist of supported OpenAI API models verified against @mastra/core. */
+export const OPENAI_API_MODES = ["auto", "chat", "responses"] as const;
+export type OpenAIApiModeSetting = (typeof OPENAI_API_MODES)[number];
+export type OpenAIWireApi = "chat" | "responses";
+
+/** Known OpenAI API model presets (syntax validation allows any valid model ID). */
 export const OPENAI_SUPPORTED_MODEL_IDS = Object.freeze([
 	"gpt-4.1",
 	"gpt-4.1-mini",
@@ -37,28 +44,54 @@ export const OPENAI_SUPPORTED_MODEL_IDS = Object.freeze([
 	"gpt-5.4",
 	"gpt-5.4-mini",
 	"gpt-5.4-nano",
+	"gpt-6-luna",
+	"gpt-6-sol",
 	"o3",
 	"o3-mini",
 	"o4-mini",
 ] as const);
 
-export type SupportedOpenAIModelId =
-	(typeof OPENAI_SUPPORTED_MODEL_IDS)[number];
+export type SupportedOpenAIModelId = string;
 
-const SUPPORTED_MODEL_SET: ReadonlySet<string> = new Set(
-	OPENAI_SUPPORTED_MODEL_IDS,
-);
+/**
+ * Validates any OpenAI model identifier against safe character/length bounds
+ * (`^[a-zA-Z0-9._:-]+$`, max 200 chars), never restricting callers to a fixed model.
+ */
+export function isSupportedOpenAIModelId(modelId: string): boolean {
+	return isValidModelIdSyntax(modelId);
+}
 
-export function isSupportedOpenAIModelId(
+const RESPONSES_DEFAULT_PATTERNS = [
+	/^gpt-(?:[6-9]|\d{2,})(?:[.-]|$)/i,
+	/(?:^|-)codex(?:-|$)/i,
+	/^computer-use(?:-|$)/i,
+] as const;
+
+export function shouldDefaultToResponsesApi(modelId: string): boolean {
+	return RESPONSES_DEFAULT_PATTERNS.some((pattern) => pattern.test(modelId));
+}
+
+export function resolveOpenAIApiMode(
+	rawMode: string | undefined,
 	modelId: string,
-): modelId is SupportedOpenAIModelId {
-	return SUPPORTED_MODEL_SET.has(modelId);
+): OpenAIWireApi {
+	const trimmed = rawMode?.trim().toLowerCase();
+	if (trimmed === undefined || trimmed === "" || trimmed === "auto") {
+		return shouldDefaultToResponsesApi(modelId) ? "responses" : "chat";
+	}
+	if (trimmed === "chat" || trimmed === "responses") {
+		return trimmed;
+	}
+	throw new PlatformError(
+		"VALIDATION_FAILED",
+		"OPENAI_API_MODE must be 'auto', 'chat' or 'responses'",
+	);
 }
 
 /**
  * Builds the official OpenAI model config from injected env. Fails closed:
- * missing keys or unsupported models throw sanitized `PlatformError`s without
- * echoing secrets or raw environment values.
+ * missing keys or invalid model/url syntax throw sanitized `PlatformError`s
+ * without echoing secrets or raw environment values.
  */
 export function openaiModelConfig(
 	env: Record<string, string | undefined>,
@@ -69,20 +102,13 @@ export function openaiModelConfig(
 		"OPENAI_API_KEY is required when INFERENCE_PROVIDER=openai",
 	);
 
-	const requestedModel = env.OPENAI_MODEL_ID?.trim();
-	const modelId =
-		requestedModel !== undefined && requestedModel !== ""
-			? requestedModel
-			: OPENAI_DEFAULT_MODEL_ID;
-	if (
-		modelId.length > MAX_MODEL_ID_LENGTH ||
-		!isSupportedOpenAIModelId(modelId)
-	) {
-		throw new PlatformError(
-			"VALIDATION_FAILED",
-			"OPENAI_MODEL_ID must be a supported OpenAI model",
-		);
-	}
+	const modelId = parseValidatedModelId(
+		env.OPENAI_MODEL_ID,
+		OPENAI_DEFAULT_MODEL_ID,
+		"OPENAI_MODEL_ID",
+	);
+
+	const api = resolveOpenAIApiMode(env.OPENAI_API_MODE, modelId);
 
 	const url = parseValidatedHttpsUrl(
 		env.OPENAI_BASE_URL,
@@ -95,5 +121,6 @@ export function openaiModelConfig(
 		modelId,
 		url,
 		apiKey,
+		...(api === "responses" ? { api } : {}),
 	};
 }
