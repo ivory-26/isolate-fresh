@@ -12,6 +12,7 @@ import {
 import { resolveModelDescriptor } from "./registry";
 import { createMastraAgentRuntime } from "./runtime";
 import { type AgentUsage, defineCodingAgent, type TaskContext } from "./types";
+import { createWireToolNameMaps, mapToolsToWireNames } from "./wire-tools";
 
 const KEY = "test-openai-key-never-echoed";
 
@@ -71,7 +72,7 @@ describe("openaiModelConfig", () => {
 		});
 	});
 
-	test("accepts supported model overrides and normalized https base urls", () => {
+	test("accepts flexible model overrides, OPENAI_API_MODE routing, and normalized https base urls", () => {
 		const config = openaiModelConfig({
 			OPENAI_API_KEY: KEY,
 			OPENAI_MODEL_ID: "gpt-4.1",
@@ -79,8 +80,33 @@ describe("openaiModelConfig", () => {
 		});
 		expect(config.modelId).toBe("gpt-4.1");
 		expect(config.url).toBe("https://gateway.example.test/v1");
+		expect(config.api).toBeUndefined();
 		expect(isSupportedOpenAIModelId("gpt-4.1")).toBe(true);
-		expect(isSupportedOpenAIModelId("not-a-supported-model")).toBe(false);
+		expect(isSupportedOpenAIModelId("gpt-6-luna")).toBe(true);
+		expect(isSupportedOpenAIModelId("ft:gpt-4.1:org:custom:1")).toBe(true);
+		expect(isSupportedOpenAIModelId("not/a-valid-model")).toBe(false);
+		expect(isSupportedOpenAIModelId("bad model")).toBe(false);
+
+		const luna = openaiModelConfig({
+			OPENAI_API_KEY: KEY,
+			OPENAI_MODEL_ID: "gpt-6-luna",
+		});
+		expect(luna.modelId).toBe("gpt-6-luna");
+		expect(luna.api).toBe("responses");
+
+		const forcedResponses = openaiModelConfig({
+			OPENAI_API_KEY: KEY,
+			OPENAI_MODEL_ID: "gpt-4.1-mini",
+			OPENAI_API_MODE: "responses",
+		});
+		expect(forcedResponses.api).toBe("responses");
+
+		const forcedChat = openaiModelConfig({
+			OPENAI_API_KEY: KEY,
+			OPENAI_MODEL_ID: "gpt-6-luna",
+			OPENAI_API_MODE: "chat",
+		});
+		expect(forcedChat.api).toBeUndefined();
 	});
 
 	test("missing or blank key fails closed with MISSING_CONFIG", () => {
@@ -112,17 +138,27 @@ describe("openaiModelConfig", () => {
 		expect(String(caught)).not.toContain("bad-secret");
 	});
 
-	test("rejects unsupported model ids without echoing raw env value", () => {
-		const badModel = "arbitrary-vendor/unapproved-model";
-		let caught: unknown;
-		try {
-			openaiModelConfig({ OPENAI_API_KEY: KEY, OPENAI_MODEL_ID: badModel });
-		} catch (error) {
-			caught = error;
+	test("rejects malformed model ids and invalid OPENAI_API_MODE without echoing raw env value", () => {
+		for (const badModel of [
+			"arbitrary-vendor/unapproved-model",
+			"bad model name",
+			"model\r\ninjected",
+			"a".repeat(250),
+		]) {
+			let caught: unknown;
+			try {
+				openaiModelConfig({ OPENAI_API_KEY: KEY, OPENAI_MODEL_ID: badModel });
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught).toBeInstanceOf(PlatformError);
+			expect((caught as PlatformError).code).toBe("VALIDATION_FAILED");
+			expect(String(caught)).not.toContain(badModel);
 		}
-		expect(caught).toBeInstanceOf(PlatformError);
-		expect((caught as PlatformError).code).toBe("VALIDATION_FAILED");
-		expect(String(caught)).not.toContain(badModel);
+
+		expect(() =>
+			openaiModelConfig({ OPENAI_API_KEY: KEY, OPENAI_API_MODE: "ws" }),
+		).toThrow(PlatformError);
 	});
 
 	test("rejects non-https, credential-bearing, query-bearing, and oversized URLs", () => {
@@ -181,7 +217,7 @@ describe("OpenAI runtime with injected transport", () => {
 										id: "call_1",
 										type: "function",
 										function: {
-											name: "repo.read_file",
+											name: "repo__read_file",
 											arguments: JSON.stringify({ path: "README.md" }),
 										},
 									},
@@ -189,7 +225,7 @@ describe("OpenAI runtime with injected transport", () => {
 										id: "call_2",
 										type: "function",
 										function: {
-											name: "git.push_branch",
+											name: "git__push_branch",
 											arguments: "{}",
 										},
 									},
@@ -280,6 +316,14 @@ describe("OpenAI runtime with injected transport", () => {
 		expect(requests).toHaveLength(2);
 		expect(requests[0]?.url).toBe("https://api.openai.com/v1/chat/completions");
 		expect(requests[0]?.auth).toBe(`Bearer ${KEY}`);
+		const firstBody = requests[0]?.body as {
+			tools?: Array<{ function?: { name?: string } }>;
+		};
+		expect(
+			firstBody.tools?.some(
+				(tool) => tool.function?.name === "repo__read_file",
+			),
+		).toBe(true);
 		expect(decisions).toEqual([
 			{ tool: "repo.read_file", outcome: "executed", reason: null },
 			{
@@ -295,6 +339,170 @@ describe("OpenAI runtime with injected transport", () => {
 			costUsd: null,
 		});
 		expect(runtime.totalTokensUsed).toBeGreaterThan(0);
+	});
+
+	test("routes gpt-6-luna through /v1/responses with sanitized wire tool names and canonical audit", async () => {
+		const requests: Array<{ url: string; body: unknown }> = [];
+		let callCount = 0;
+		const fetchImpl = (async (
+			input: string | URL | Request,
+			init?: RequestInit,
+		) => {
+			callCount += 1;
+			requests.push({
+				url: String(input),
+				body:
+					typeof init?.body === "string" ? JSON.parse(init.body) : init?.body,
+			});
+			if (callCount === 1) {
+				return Response.json({
+					id: "resp_1",
+					model: "gpt-6-luna",
+					status: "completed",
+					output: [
+						{
+							type: "function_call",
+							call_id: "fc_1",
+							name: "repo__read_file",
+							arguments: JSON.stringify({ path: "README.md" }),
+						},
+						{
+							type: "function_call",
+							call_id: "fc_2",
+							name: "git__push_branch",
+							arguments: "{}",
+						},
+					],
+					usage: {
+						input_tokens: 49,
+						output_tokens: 21,
+						total_tokens: 70,
+					},
+				});
+			}
+			return Response.json({
+				id: "resp_2",
+				model: "gpt-6-luna",
+				status: "completed",
+				output: [
+					{
+						type: "message",
+						content: [
+							{ type: "output_text", text: "Luna inspected README safely." },
+						],
+					},
+				],
+				usage: {
+					input_tokens: 80,
+					output_tokens: 12,
+					total_tokens: 92,
+				},
+			});
+		}) as unknown as typeof fetch;
+
+		const model = openaiModelConfig({
+			OPENAI_API_KEY: KEY,
+			OPENAI_MODEL_ID: "gpt-6-luna",
+		});
+		expect(model.api).toBe("responses");
+
+		const decisions: Array<{
+			tool: string;
+			outcome: string;
+			reason: string | null;
+		}> = [];
+		const wired = wireSandboxTools(BACKEND, {
+			onDecision(record) {
+				decisions.push({
+					tool: record.tool,
+					outcome: record.outcome,
+					reason: record.reason,
+				});
+			},
+		}).forTask({
+			organizationId: CONTEXT.organizationId,
+			taskId: CONTEXT.taskId,
+			scopes: [],
+			fileOwnership: CONTEXT.fileOwnership,
+		});
+		const mapped = mapToolsToWireNames(wired);
+
+		const agent = defineCodingAgent(model, {
+			id: "coding-agent",
+			name: "Coding Agent",
+			instructions: "Inspect files safely.",
+			tools: mapped.tools,
+			sanitizeToolNames: false,
+			maxSteps: 3,
+			fetchImpl,
+		});
+
+		const usages: AgentUsage[] = [];
+		const runtime = createMastraAgentRuntime(agent, {
+			id: "coding-agent",
+			name: "Coding Agent",
+			capabilities: resolveModelDescriptor(OPENAI_PROVIDER_ID).capabilities,
+			model: { providerId: model.providerId, modelId: model.modelId },
+			toolNameMap: mapped.wireToCanonical,
+			caps: {
+				maxOutputTokensPerTurn: 128,
+				maxTaskTokens: 500,
+				maxSteps: 3,
+			},
+			onUsage(usage) {
+				usages.push(usage);
+			},
+		});
+
+		const text = await runtime.runTurn({
+			prompt: "Inspect README.md",
+			context: CONTEXT,
+			signal: new AbortController().signal,
+		});
+
+		expect(text).toBe("Luna inspected README safely.");
+		expect(requests).toHaveLength(2);
+		expect(requests[0]?.url).toBe("https://api.openai.com/v1/responses");
+		const firstBody = requests[0]?.body as {
+			model?: string;
+			max_output_tokens?: number;
+			tools?: Array<{ type?: string; name?: string }>;
+		};
+		expect(firstBody.model).toBe("gpt-6-luna");
+		expect(firstBody.max_output_tokens).toBe(128);
+		expect(
+			firstBody.tools?.every((t) => /^[a-zA-Z0-9_-]+$/.test(t.name ?? "")),
+		).toBe(true);
+		expect(firstBody.tools?.some((t) => t.name === "repo__read_file")).toBe(
+			true,
+		);
+		const secondBody = requests[1]?.body as {
+			input?: Array<{ type?: string; call_id?: string }>;
+		};
+		expect(
+			secondBody.input?.some(
+				(item) =>
+					item.type === "function_call_output" && item.call_id === "fc_1",
+			),
+		).toBe(true);
+		expect(decisions).toEqual([
+			{ tool: "repo.read_file", outcome: "executed", reason: null },
+			{
+				tool: "git.push_branch",
+				outcome: "denied",
+				reason: "APPROVAL_REQUIRED",
+			},
+		]);
+		expect(runtime.turns[0]?.toolCalls).toEqual([
+			"repo.read_file",
+			"git.push_branch",
+		]);
+		expect(usages[0]).toMatchObject({
+			providerId: "openai",
+			modelId: "gpt-6-luna",
+			costUsd: null,
+		});
+		expect(runtime.totalTokensUsed).toBe(162);
 	});
 
 	test("computes cost only when a trusted price table supplies an entry", async () => {
@@ -474,5 +682,22 @@ describe("OpenAI runtime with injected transport", () => {
 			}),
 		).rejects.toMatchObject({ code: "LEASE_LOST" });
 		expect(calls).toBe(0);
+	});
+});
+
+describe("wire tool name mapping", () => {
+	test("maps dotted names to ^[a-zA-Z0-9_-]+$ with deterministic collision suffixing", () => {
+		const maps = createWireToolNameMaps([
+			"repo.read",
+			"repo:read",
+			"repo__read",
+		]);
+		expect(maps.canonicalToWire.get("repo.read")).toBe("repo__read");
+		expect(maps.canonicalToWire.get("repo:read")).toBe("repo__read_2");
+		expect(maps.canonicalToWire.get("repo__read")).toBe("repo__read_3");
+		expect(maps.wireToCanonical.get("repo__read")).toBe("repo.read");
+		expect(maps.wireToCanonical.get("repo__read_2")).toBe("repo:read");
+		expect(maps.wireToCanonical.get("repo__read_3")).toBe("repo__read");
+		expect(maps.wireToCanonical.get("repo.read")).toBe("repo.read");
 	});
 });

@@ -1,5 +1,7 @@
 export * from "./agents/baseten";
 export * from "./agents/byo-agent";
+export * from "./agents/codex";
+export * from "./agents/codex-protocol";
 export * from "./agents/failure";
 export * from "./agents/meta";
 export * from "./agents/openai";
@@ -7,6 +9,7 @@ export * from "./agents/openai-transport";
 export * from "./agents/registry";
 export * from "./agents/runtime";
 export * from "./agents/types";
+export * from "./agents/wire-tools";
 export * from "./tools/connector-tools";
 export * from "./tools/ownership";
 export * from "./tools/policy";

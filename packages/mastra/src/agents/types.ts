@@ -2,8 +2,10 @@ import { type ContextItem, PlatformError } from "@isolate/shared";
 import { Agent, type ToolsInput } from "@mastra/core/agent";
 import type { ToolDecisionRecord } from "../tools/registry";
 import type { SandboxToolBackend } from "../tools/sandbox-backend";
+import { OPENAI_PROVIDER_ID } from "./model-env";
 import { createOpenAIChatLanguageModel } from "./openai-transport";
 import type { ProviderCapabilities } from "./registry";
+import { mapToolsToWireNames } from "./wire-tools";
 
 /**
  * Task execution context handed to agents and workflow steps.
@@ -199,6 +201,7 @@ export type OpenAICompatibleModelConfig = {
 	modelId: string;
 	url: string;
 	apiKey: string;
+	api?: "chat" | "responses";
 };
 
 /** Factory for the provider-agnostic coding agent. */
@@ -213,6 +216,11 @@ export function defineCodingAgent(
 		 * model only sees tool metadata; execution still passes the policy gate.
 		 */
 		tools?: ToolsInput;
+		/**
+		 * Re-keys wire tool names to `^[a-zA-Z0-9_-]+$` (`repo__read_file`).
+		 * Defaults to `true` when `model.providerId === "openai"`.
+		 */
+		sanitizeToolNames?: boolean;
 		/**
 		 * Default agentic-loop bound. Runtime callers override this per turn from
 		 * `AgentTurnCaps`; the installed d.ts has no top-level Agent config
@@ -245,8 +253,15 @@ export function defineCodingAgent(
 					modelId: model.modelId,
 					url: model.url,
 					apiKey: model.apiKey,
+					...(model.api === undefined ? {} : { api: model.api }),
 				}
 			: createOpenAIChatLanguageModel(model, config.fetchImpl);
+	const shouldSanitize =
+		config.sanitizeToolNames ?? model.providerId === OPENAI_PROVIDER_ID;
+	const tools =
+		config.tools !== undefined && shouldSanitize
+			? mapToolsToWireNames(config.tools).tools
+			: config.tools;
 	return new Agent({
 		id: config.id,
 		name: config.name,
@@ -254,7 +269,7 @@ export function defineCodingAgent(
 		model: resolvedModel as NonNullable<
 			ConstructorParameters<typeof Agent>[0]["model"]
 		>,
-		...(config.tools === undefined ? {} : { tools: config.tools }),
+		...(tools === undefined ? {} : { tools }),
 		...(config.maxSteps === undefined
 			? {}
 			: { defaultOptions: { maxSteps: config.maxSteps } }),

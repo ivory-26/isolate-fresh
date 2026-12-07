@@ -71,6 +71,46 @@ type OpenAIChatCompletionResponse = {
 	};
 };
 
+type OpenAIResponsesOutputItem =
+	| {
+			type?: "message";
+			content?: Array<{ type?: string; text?: string }>;
+	  }
+	| {
+			type?: "function_call";
+			id?: string;
+			call_id?: string;
+			name?: string;
+			arguments?: unknown;
+	  }
+	| { type?: string };
+
+type OpenAIResponsesPayload = {
+	id?: string;
+	model?: string;
+	status?: string;
+	output?: OpenAIResponsesOutputItem[];
+	usage?: {
+		input_tokens?: number;
+		output_tokens?: number;
+		total_tokens?: number;
+	};
+};
+
+type ResponsesInputItem =
+	| { role: "user" | "assistant"; content: string }
+	| {
+			type: "function_call";
+			call_id: string;
+			name: string;
+			arguments: string;
+	  }
+	| {
+			type: "function_call_output";
+			call_id: string;
+			output: string;
+	  };
+
 type ChatMessagePayload =
 	| { role: "system" | "user"; content: string }
 	| {
@@ -224,12 +264,108 @@ async function readBoundedErrorFields(response: Response): Promise<{
 	return { message: `HTTP ${response.status}` };
 }
 
+function stringifyToolArguments(input: unknown): string {
+	return typeof input === "string" ? input : JSON.stringify(input ?? {});
+}
+
+function toResponsesPayload(
+	modelId: string,
+	options: CallOptions,
+): Record<string, unknown> {
+	const instructionsParts: string[] = [];
+	const input: ResponsesInputItem[] = [];
+
+	for (const entry of options.prompt) {
+		if (entry.role === "system") {
+			if (typeof entry.content === "string" && entry.content.length > 0) {
+				instructionsParts.push(entry.content);
+			}
+			continue;
+		}
+		if (typeof entry.content === "string") {
+			if (entry.role === "user" || entry.role === "assistant") {
+				input.push({ role: entry.role, content: entry.content });
+			}
+			continue;
+		}
+		if (entry.role === "user") {
+			const text = entry.content
+				.filter((part): part is { type: "text"; text: string } => {
+					return part.type === "text";
+				})
+				.map((part) => part.text)
+				.join("\n");
+			input.push({ role: "user", content: text });
+			continue;
+		}
+		if (entry.role === "assistant") {
+			const textParts: string[] = [];
+			for (const part of entry.content) {
+				if (part.type === "text") textParts.push(part.text);
+			}
+			if (textParts.length > 0) {
+				input.push({ role: "assistant", content: textParts.join("") });
+			}
+			for (const part of entry.content) {
+				if (part.type === "tool-call") {
+					input.push({
+						type: "function_call",
+						call_id: part.toolCallId,
+						name: part.toolName,
+						arguments: stringifyToolArguments(part.input),
+					});
+				}
+			}
+			continue;
+		}
+		if (entry.role === "tool") {
+			for (const part of entry.content) {
+				if (part.type !== "tool-result") continue;
+				input.push({
+					type: "function_call_output",
+					call_id: part.toolCallId,
+					output: serializeToolOutput(part.output),
+				});
+			}
+		}
+	}
+
+	const functionTools = (options.tools ?? [])
+		.filter((tool) => tool.type === "function")
+		.map((tool) => ({
+			type: "function" as const,
+			name: tool.name,
+			...(tool.description === undefined
+				? {}
+				: { description: tool.description }),
+			parameters: tool.inputSchema ?? { type: "object", properties: {} },
+		}));
+
+	const instructions = instructionsParts.join("\n\n");
+	return {
+		model: modelId,
+		input,
+		...(instructions.length === 0 ? {} : { instructions }),
+		...(options.maxOutputTokens === undefined
+			? {}
+			: { max_output_tokens: options.maxOutputTokens }),
+		...(options.temperature === undefined
+			? {}
+			: { temperature: options.temperature }),
+		...(functionTools.length === 0 ? {} : { tools: functionTools }),
+	};
+}
+
 export function createOpenAIChatLanguageModel(
 	model: OpenAICompatibleModelConfig,
 	fetchImpl: typeof fetch,
 ) {
-	const endpoint = `${model.url.replace(/\/+$/, "")}/chat/completions`;
-	const providerName = `${model.providerId}.chat`;
+	const useResponsesApi = model.api === "responses";
+	const baseUrl = model.url.replace(/\/+$/, "");
+	const endpoint = useResponsesApi
+		? `${baseUrl}/responses`
+		: `${baseUrl}/chat/completions`;
+	const providerName = `${model.providerId}.${useResponsesApi ? "responses" : "chat"}`;
 
 	const doGenerate = async (options: CallOptions) => {
 		const functionTools = (options.tools ?? [])
@@ -245,21 +381,23 @@ export function createOpenAIChatLanguageModel(
 				},
 			}));
 
-		const requestBody = {
-			model: model.modelId,
-			messages: toOpenAIMessages(options.prompt),
-			...(options.maxOutputTokens === undefined
-				? {}
-				: { max_tokens: options.maxOutputTokens }),
-			...(options.temperature === undefined
-				? {}
-				: { temperature: options.temperature }),
-			...(options.stopSequences === undefined ||
-			options.stopSequences.length === 0
-				? {}
-				: { stop: options.stopSequences }),
-			...(functionTools.length === 0 ? {} : { tools: functionTools }),
-		};
+		const requestBody = useResponsesApi
+			? toResponsesPayload(model.modelId, options)
+			: {
+					model: model.modelId,
+					messages: toOpenAIMessages(options.prompt),
+					...(options.maxOutputTokens === undefined
+						? {}
+						: { max_tokens: options.maxOutputTokens }),
+					...(options.temperature === undefined
+						? {}
+						: { temperature: options.temperature }),
+					...(options.stopSequences === undefined ||
+					options.stopSequences.length === 0
+						? {}
+						: { stop: options.stopSequences }),
+					...(functionTools.length === 0 ? {} : { tools: functionTools }),
+				};
 
 		const extraHeaders: Record<string, string> = {};
 		if (options.headers) {
@@ -300,8 +438,6 @@ export function createOpenAIChatLanguageModel(
 			throw error;
 		}
 
-		const payload = (await response.json()) as OpenAIChatCompletionResponse;
-		const choice = payload.choices?.[0];
 		const content: Array<
 			| { type: "text"; text: string }
 			| {
@@ -311,6 +447,70 @@ export function createOpenAIChatLanguageModel(
 					input: string;
 			  }
 		> = [];
+
+		if (useResponsesApi) {
+			const payload = (await response.json()) as OpenAIResponsesPayload;
+			let hasToolCalls = false;
+			for (const item of payload.output ?? []) {
+				if (item.type === "message" && "content" in item) {
+					for (const part of item.content ?? []) {
+						if (
+							(part.type === "output_text" || part.type === "text") &&
+							typeof part.text === "string" &&
+							part.text.length > 0
+						) {
+							content.push({ type: "text", text: part.text });
+						}
+					}
+				} else if (
+					item.type === "function_call" &&
+					"name" in item &&
+					typeof item.name === "string" &&
+					item.name.length > 0
+				) {
+					hasToolCalls = true;
+					content.push({
+						type: "tool-call",
+						toolCallId:
+							item.call_id ?? item.id ?? `call_${crypto.randomUUID()}`,
+						toolName: item.name,
+						input: stringifyToolArguments(item.arguments),
+					});
+				}
+			}
+
+			const inputTokens = payload.usage?.input_tokens;
+			const outputTokens = payload.usage?.output_tokens;
+			const totalTokens =
+				payload.usage?.total_tokens ??
+				(inputTokens !== undefined && outputTokens !== undefined
+					? inputTokens + outputTokens
+					: undefined);
+
+			return {
+				content,
+				finishReason: hasToolCalls
+					? ("tool-calls" as const)
+					: payload.status === "incomplete"
+						? ("length" as const)
+						: ("stop" as const),
+				usage: {
+					inputTokens,
+					outputTokens,
+					totalTokens,
+				},
+				warnings: [] as never[],
+				request: { body: requestBody },
+				response: {
+					...(payload.id === undefined ? {} : { id: payload.id }),
+					modelId: payload.model ?? model.modelId,
+					timestamp: new Date(),
+				},
+			};
+		}
+
+		const payload = (await response.json()) as OpenAIChatCompletionResponse;
+		const choice = payload.choices?.[0];
 		const messageText = choice?.message?.content;
 		if (typeof messageText === "string" && messageText.length > 0) {
 			content.push({ type: "text", text: messageText });

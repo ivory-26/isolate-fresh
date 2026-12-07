@@ -41,7 +41,9 @@ import {
 import {
 	BASETEN_PROVIDER_ID,
 	type ByoAgentRegistry,
+	CODEX_PROVIDER_ID,
 	CONNECTOR_TOOL_RISKS,
+	type CodexAppServerSpawnFn,
 	type CodingAgentRuntimeFactory,
 	META_PROVIDER_ID,
 	OPENAI_PROVIDER_ID,
@@ -93,8 +95,10 @@ import {
 } from "./pull-request-approval";
 import { buildRunSummary } from "./run-summary";
 import {
+	type CodexRuntimeFactoryOptions,
 	type ConnectorToolBinding,
 	createBasetenRuntimeFactory,
+	createCodexRuntimeFactory,
 	createCustomAgentRuntimeFactory,
 	createMetaRuntimeFactory,
 	createOpenAIAgentRuntimeFactory,
@@ -379,9 +383,12 @@ export async function selectSandboxProvider(
 
 export const CUSTOM_INFERENCE_PROVIDER_ID = "custom";
 
+type RuntimeFactoryBuilderOptions = OpenAIRuntimeFactoryOptions &
+	Pick<CodexRuntimeFactoryOptions, "spawnAppServer">;
+
 type RuntimeFactoryBuilder = (
 	env: Record<string, string | undefined>,
-	options: OpenAIRuntimeFactoryOptions,
+	options: RuntimeFactoryBuilderOptions,
 ) => CodingAgentRuntimeFactory;
 
 /**
@@ -394,11 +401,13 @@ const RUNTIME_FACTORY_BUILDERS: ReadonlyMap<string, RuntimeFactoryBuilder> =
 		[META_PROVIDER_ID, createMetaRuntimeFactory],
 		[BASETEN_PROVIDER_ID, createBasetenRuntimeFactory],
 		[OPENAI_PROVIDER_ID, createOpenAIAgentRuntimeFactory],
+		[CODEX_PROVIDER_ID, createCodexRuntimeFactory],
 	]);
 
 export type RuntimeSelectionOptions = {
 	customAgents?: ByoAgentRegistry;
 	fetchImpl?: typeof fetch;
+	spawnCodexAppServer?: CodexAppServerSpawnFn;
 };
 
 export function selectRuntimeFactory(
@@ -408,11 +417,14 @@ export function selectRuntimeFactory(
 ): WorkerCompositionOverrides["createRuntime"] {
 	const name = readInferenceProvider(env);
 	if (name === "none") return undefined;
-	const options: OpenAIRuntimeFactoryOptions = {
+	const options: RuntimeFactoryBuilderOptions = {
 		...(connectorTools === undefined ? {} : { connectorTools }),
 		...(selectionOptions?.fetchImpl === undefined
 			? {}
 			: { fetchImpl: selectionOptions.fetchImpl }),
+		...(selectionOptions?.spawnCodexAppServer === undefined
+			? {}
+			: { spawnAppServer: selectionOptions.spawnCodexAppServer }),
 	};
 	if (name === CUSTOM_INFERENCE_PROVIDER_ID) {
 		const agentId = env.CUSTOM_AGENT_ID?.trim();
@@ -435,7 +447,7 @@ export function selectRuntimeFactory(
 	if (builder === undefined) {
 		throw new PlatformError(
 			"MISSING_CONFIG",
-			"INFERENCE_PROVIDER must be 'none', 'meta', 'baseten', 'openai' or 'custom'",
+			"INFERENCE_PROVIDER must be 'none', 'meta', 'baseten', 'openai', 'codex' or 'custom'",
 		);
 	}
 	return builder(env, options);

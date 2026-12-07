@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { PlatformError } from "@isolate/shared";
 import { BASETEN_DEFAULT_MODEL_ID, BASETEN_PROVIDER_ID } from "./baseten";
+import { CODEX_DEFAULT_MODEL_ID, CODEX_PROVIDER_ID } from "./codex";
 import { META_MODEL_ID, META_PROVIDER_ID } from "./meta";
 import { OPENAI_DEFAULT_MODEL_ID, OPENAI_PROVIDER_ID } from "./openai";
 import {
@@ -12,16 +13,18 @@ import {
 
 describe("MODEL_CATALOG", () => {
 	test("declares the supported hosted inference models", () => {
-		expect(MODEL_CATALOG).toHaveLength(3);
+		expect(MODEL_CATALOG).toHaveLength(4);
 		expect(MODEL_CATALOG.map((descriptor) => descriptor.providerId)).toEqual([
 			META_PROVIDER_ID,
 			BASETEN_PROVIDER_ID,
 			OPENAI_PROVIDER_ID,
+			CODEX_PROVIDER_ID,
 		]);
 		expect(MODEL_CATALOG.map((descriptor) => descriptor.modelId)).toEqual([
 			META_MODEL_ID,
 			BASETEN_DEFAULT_MODEL_ID,
 			OPENAI_DEFAULT_MODEL_ID,
+			CODEX_DEFAULT_MODEL_ID,
 		]);
 		for (const descriptor of MODEL_CATALOG) {
 			expect(descriptor.instanceId).toBe(descriptor.providerId);
@@ -68,6 +71,9 @@ describe("resolveModelDescriptor", () => {
 		);
 		expect(resolveModelDescriptor(OPENAI_PROVIDER_ID).modelId).toBe(
 			OPENAI_DEFAULT_MODEL_ID,
+		);
+		expect(resolveModelDescriptor(CODEX_PROVIDER_ID).modelId).toBe(
+			CODEX_DEFAULT_MODEL_ID,
 		);
 	});
 

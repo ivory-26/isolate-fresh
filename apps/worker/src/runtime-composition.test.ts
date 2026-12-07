@@ -13,7 +13,12 @@ import {
 	type TaskRepository,
 	type TaskRow,
 } from "@isolate/db";
-import { createByoAgentRegistry, type TaskContext } from "@isolate/mastra";
+import {
+	type CodexAppServerSpawnFn,
+	type CodexStdioTransport,
+	createByoAgentRegistry,
+	type TaskContext,
+} from "@isolate/mastra";
 import { NullProvider } from "@isolate/sandbox";
 import {
 	asOrganizationId,
@@ -186,7 +191,7 @@ describe("inference provider selection", () => {
 			selectRuntimeFactory({
 				INFERENCE_PROVIDER: "openai",
 				OPENAI_API_KEY: "test-openai-key",
-				OPENAI_MODEL_ID: "not-supported",
+				OPENAI_MODEL_ID: "invalid/model",
 			}),
 		).toThrow(/OPENAI_MODEL_ID/);
 
@@ -237,6 +242,163 @@ describe("inference provider selection", () => {
 			signal: new AbortController().signal,
 		});
 		expect(text).toBe("selected ok");
+
+		const lunaFactory = selectRuntimeFactory(
+			{
+				INFERENCE_PROVIDER: "openai",
+				OPENAI_API_KEY: "test-openai-key",
+				OPENAI_MODEL_ID: "gpt-6-luna",
+			},
+			undefined,
+			{ fetchImpl },
+		);
+		expect(typeof lunaFactory).toBe("function");
+	});
+
+	test("codex requires key, validates model id, and runs with injected T3 Code app-server transport", async () => {
+		expect(() => selectRuntimeFactory({ INFERENCE_PROVIDER: "codex" })).toThrow(
+			/CODEX_API_KEY or OPENAI_API_KEY/,
+		);
+		expect(() =>
+			selectRuntimeFactory({
+				INFERENCE_PROVIDER: "codex",
+				CODEX_API_KEY: "test-codex-key",
+				CODEX_MODEL_ID: "invalid/codex",
+			}),
+		).toThrow(/CODEX_MODEL_ID/);
+
+		expect(
+			typeof selectRuntimeFactory(
+				{
+					INFERENCE_PROVIDER: "codex",
+					CODEX_API_KEY: "test-codex-key",
+					CODEX_MODEL_ID: "gpt-6-luna",
+				},
+				undefined,
+				{ spawnCodexAppServer: () => ({}) as never },
+			),
+		).toBe("function");
+
+		const spawnCodexAppServer: CodexAppServerSpawnFn = () => {
+			const queue: string[] = [];
+			let notify: (() => void) | null = null;
+			let closed = false;
+			let resolveExit: ((code: number | null) => void) | null = null;
+			const exited = new Promise<number | null>((resolve) => {
+				resolveExit = resolve;
+			});
+			const emit = (payload: Record<string, unknown>): void => {
+				if (closed) return;
+				queue.push(`${JSON.stringify(payload)}\n`);
+				notify?.();
+				notify = null;
+			};
+			const finish = (): void => {
+				if (closed) return;
+				closed = true;
+				notify?.();
+				notify = null;
+				resolveExit?.(0);
+			};
+			let buf = "";
+			const transport: CodexStdioTransport = {
+				stdin: {
+					write(chunk) {
+						buf += chunk;
+						let idx = buf.indexOf("\n");
+						while (idx !== -1) {
+							const line = buf.slice(0, idx).replace(/\r$/, "");
+							buf = buf.slice(idx + 1);
+							if (line.length > 0) {
+								const msg = JSON.parse(line) as Record<string, unknown>;
+								if (msg.method === "initialize")
+									emit({ id: msg.id, result: {} });
+								else if (msg.method === "account/login/start")
+									emit({ id: msg.id, result: {} });
+								else if (msg.method === "thread/start")
+									emit({ id: msg.id, result: { thread: { id: "t-sel" } } });
+								else if (msg.method === "turn/start") {
+									emit({ id: msg.id, result: { turn: { id: "u-sel" } } });
+									emit({
+										method: "turn/completed",
+										params: {
+											threadId: "t-sel",
+											turn: {
+												id: "u-sel",
+												status: "completed",
+												items: [
+													{
+														type: "agentMessage",
+														id: "a1",
+														text: "codex selected ok",
+														delivery: null,
+														questions: null,
+													},
+												],
+												error: null,
+											},
+										},
+									});
+								}
+							}
+							idx = buf.indexOf("\n");
+						}
+					},
+					end: finish,
+				},
+				stdout: {
+					async *[Symbol.asyncIterator]() {
+						while (!closed || queue.length > 0) {
+							if (queue.length > 0) {
+								yield queue.shift() as string;
+								continue;
+							}
+							await new Promise<void>((r) => {
+								notify = r;
+							});
+						}
+					},
+				},
+				kill: finish,
+				exited,
+			};
+			return { transport, isolatedWorkingDir: "/tmp/codex-select-empty" };
+		};
+
+		const factory = selectRuntimeFactory(
+			{
+				INFERENCE_PROVIDER: "codex",
+				CODEX_API_KEY: "test-codex-key",
+				CODEX_MODEL_ID: "5.3-spark",
+			},
+			undefined,
+			{ spawnCodexAppServer },
+		);
+		expect(typeof factory).toBe("function");
+		const runtime = factory?.({
+			caps: { maxOutputTokensPerTurn: 64, maxTaskTokens: 256, maxSteps: 1 },
+		});
+		const context: TaskContext = {
+			taskId: "11111111-1111-4111-8111-111111111111",
+			organizationId: "22222222-2222-4222-8222-222222222222",
+			goal: "hello",
+			repoUrl: "https://example.invalid/repo.git",
+			baseBranch: "main",
+			isolatedBranch: "task/codex",
+			fileOwnership: [],
+			acceptanceCriteria: [],
+			limits: {
+				max_agent_turns: 1,
+				max_repair_attempts: 0,
+				max_duration_ms: 10_000,
+			},
+		};
+		const text = await runtime?.runTurn({
+			prompt: "hello",
+			context,
+			signal: new AbortController().signal,
+		});
+		expect(text).toBe("codex selected ok");
 	});
 
 	test("custom provider fails closed without id/registration and runs when registered", async () => {
