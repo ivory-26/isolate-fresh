@@ -65,6 +65,7 @@ import {
 	PULL_REQUEST_APPROVAL_ACTION,
 	parseGitHubFullName,
 } from "./pull-request-approval";
+import type { RunbookRerankResult } from "./runbook-reranker";
 import {
 	clampErrorCode,
 	isDeterministicProviderRejection,
@@ -356,6 +357,12 @@ export type TaskExecutionDeps = {
 		repositoryFullName: string;
 		ref: string;
 	}) => Promise<ContextBundle | null>;
+	/**
+	 * Infer-a-thon: opt-in public runbook reranker hook. Called once after
+	 * `loadTaskContext`; when absent or returning `null`, zero rerank calls
+	 * occur. Any failure degrades to the existing context so the run continues.
+	 */
+	rerankRunbooks?: () => Promise<RunbookRerankResult | null>;
 	/**
 	 * Wave 9 tool audit sink. Bound by the composition root to the
 	 * `tool_invocations` repository; the handler records every executed and
@@ -674,6 +681,84 @@ async function withIncidentContext(
 		});
 		return context;
 	}
+}
+
+/**
+ * Infer-a-thon: attaches the top-3 reranked (or baseline-fallback) public
+ * runbook citations to `context.contextBundle` and records a `workflow.step_finished`
+ * run event with their ordered source links. Never fails the main run.
+ */
+async function withRunbookContext(
+	deps: TaskExecutionDeps,
+	context: TaskContext,
+	ids: { organizationId: OrganizationId; taskId: TaskId },
+	logger: Logger,
+): Promise<TaskContext> {
+	const reranker = deps.rerankRunbooks;
+	if (reranker === undefined) {
+		return context;
+	}
+	let result: RunbookRerankResult | null;
+	try {
+		result = await reranker();
+	} catch (error) {
+		logger.warn("runbook reranker failed; continuing without runbook context", {
+			code: clampErrorCode(errorCodeOf(error)),
+		});
+		return context;
+	}
+	if (result === null) {
+		return context;
+	}
+
+	if (deps.lifecycle !== undefined) {
+		try {
+			await deps.lifecycle.event({
+				organizationId: ids.organizationId,
+				taskId: ids.taskId,
+				workflowRunId: null,
+				type: "workflow.step_finished",
+				actor: "worker",
+				data: {
+					step: "runbook_rerank",
+					mode: result.mode,
+					reason: result.reason,
+					model: result.model,
+					queryId: result.queryId,
+					topThree: result.topThree.map((item) => ({
+						rank: item.rank,
+						id: item.id,
+						title: item.title,
+						url: item.url,
+						score: item.score,
+					})),
+					...(result.usage ? { usage: result.usage } : {}),
+				},
+			});
+		} catch (error) {
+			logger.warn("failed to record runbook rerank event", {
+				code: clampErrorCode(errorCodeOf(error)),
+			});
+		}
+	}
+
+	if (result.contextItems.length === 0) {
+		return context;
+	}
+
+	const existing = Array.isArray(context.contextBundle)
+		? context.contextBundle
+		: [];
+	const combined = [...existing, ...result.contextItems];
+	const truncated =
+		context.contextBundleTruncated === true ||
+		combined.length > MAX_PROMPT_CONTEXT_ITEMS;
+
+	return {
+		...context,
+		contextBundle: combined.slice(0, MAX_PROMPT_CONTEXT_ITEMS),
+		contextBundleTruncated: truncated,
+	};
 }
 
 function logTurnRecord(logger: Logger, record: AgentTurnRecord): void {
@@ -2195,6 +2280,12 @@ function createHandler(
 				// context and only for a task that carries a fingerprint. A loader
 				// failure leaves the context untouched; the task still runs.
 				context = await withIncidentContext(
+					deps,
+					context,
+					{ organizationId: job.organizationId, taskId: job.taskId },
+					ctx.logger,
+				);
+				context = await withRunbookContext(
 					deps,
 					context,
 					{ organizationId: job.organizationId, taskId: job.taskId },
