@@ -40,9 +40,13 @@ import {
 } from "@isolate/integrations";
 import {
 	BASETEN_PROVIDER_ID,
+	type ByoAgentRegistry,
+	CODEX_PROVIDER_ID,
 	CONNECTOR_TOOL_RISKS,
+	type CodexAppServerSpawnFn,
 	type CodingAgentRuntimeFactory,
 	META_PROVIDER_ID,
+	OPENAI_PROVIDER_ID,
 	type SandboxToolBackend,
 } from "@isolate/mastra";
 import {
@@ -91,10 +95,14 @@ import {
 } from "./pull-request-approval";
 import { buildRunSummary } from "./run-summary";
 import {
-	type BasetenRuntimeFactoryOptions,
+	type CodexRuntimeFactoryOptions,
 	type ConnectorToolBinding,
 	createBasetenRuntimeFactory,
+	createCodexRuntimeFactory,
+	createCustomAgentRuntimeFactory,
 	createMetaRuntimeFactory,
+	createOpenAIAgentRuntimeFactory,
+	type OpenAIRuntimeFactoryOptions,
 } from "./runtime-factory";
 import {
 	createSandboxToolBackend,
@@ -165,6 +173,8 @@ export function createConnectorCallReaper(
 export type CompositionDependencies = {
 	createDb?: (databaseUrl: string) => PgSql;
 	createModalClient?: typeof createModalSandboxClient;
+	/** Operator-registered BYO agent adapters for `INFERENCE_PROVIDER=custom`. */
+	customAgents?: ByoAgentRegistry;
 };
 
 function usageSinkFor(repository: PostgresUsageRepository): UsageSink {
@@ -371,9 +381,14 @@ export async function selectSandboxProvider(
 	return { provider: new ModalSandboxProvider({ client }), real: true };
 }
 
+export const CUSTOM_INFERENCE_PROVIDER_ID = "custom";
+
+type RuntimeFactoryBuilderOptions = OpenAIRuntimeFactoryOptions &
+	Pick<CodexRuntimeFactoryOptions, "spawnAppServer">;
+
 type RuntimeFactoryBuilder = (
 	env: Record<string, string | undefined>,
-	options: BasetenRuntimeFactoryOptions,
+	options: RuntimeFactoryBuilderOptions,
 ) => CodingAgentRuntimeFactory;
 
 /**
@@ -385,23 +400,56 @@ const RUNTIME_FACTORY_BUILDERS: ReadonlyMap<string, RuntimeFactoryBuilder> =
 	new Map<string, RuntimeFactoryBuilder>([
 		[META_PROVIDER_ID, createMetaRuntimeFactory],
 		[BASETEN_PROVIDER_ID, createBasetenRuntimeFactory],
+		[OPENAI_PROVIDER_ID, createOpenAIAgentRuntimeFactory],
+		[CODEX_PROVIDER_ID, createCodexRuntimeFactory],
 	]);
+
+export type RuntimeSelectionOptions = {
+	customAgents?: ByoAgentRegistry;
+	fetchImpl?: typeof fetch;
+	spawnCodexAppServer?: CodexAppServerSpawnFn;
+};
 
 export function selectRuntimeFactory(
 	env: Record<string, string | undefined>,
 	connectorTools?: ConnectorToolBinding,
+	selectionOptions?: RuntimeSelectionOptions,
 ): WorkerCompositionOverrides["createRuntime"] {
 	const name = readInferenceProvider(env);
 	if (name === "none") return undefined;
+	const options: RuntimeFactoryBuilderOptions = {
+		...(connectorTools === undefined ? {} : { connectorTools }),
+		...(selectionOptions?.fetchImpl === undefined
+			? {}
+			: { fetchImpl: selectionOptions.fetchImpl }),
+		...(selectionOptions?.spawnCodexAppServer === undefined
+			? {}
+			: { spawnAppServer: selectionOptions.spawnCodexAppServer }),
+	};
+	if (name === CUSTOM_INFERENCE_PROVIDER_ID) {
+		const agentId = env.CUSTOM_AGENT_ID?.trim();
+		if (agentId === undefined || agentId === "") {
+			throw new PlatformError(
+				"MISSING_CONFIG",
+				"CUSTOM_AGENT_ID is required when INFERENCE_PROVIDER=custom",
+			);
+		}
+		const adapter = selectionOptions?.customAgents?.get(agentId);
+		if (adapter === undefined) {
+			throw new PlatformError(
+				"MISSING_CONFIG",
+				"CUSTOM_AGENT_ID is not registered in the trusted custom agent registry",
+			);
+		}
+		return createCustomAgentRuntimeFactory(adapter, options);
+	}
 	const builder = RUNTIME_FACTORY_BUILDERS.get(name);
 	if (builder === undefined) {
-		// Preserve the exact pre-registry failure message.
 		throw new PlatformError(
 			"MISSING_CONFIG",
-			"INFERENCE_PROVIDER must be 'none', 'meta' or 'baseten'",
+			"INFERENCE_PROVIDER must be 'none', 'meta', 'baseten', 'openai', 'codex' or 'custom'",
 		);
 	}
-	const options = connectorTools === undefined ? {} : { connectorTools };
 	return builder(env, options);
 }
 
@@ -1091,6 +1139,9 @@ export async function createConfiguredWorkerComposition(
 	const createRuntime = selectRuntimeFactory(
 		env,
 		createConfiguredConnectorTools(sql, env) ?? undefined,
+		deps.customAgents === undefined
+			? undefined
+			: { customAgents: deps.customAgents },
 	);
 	if (createRuntime !== undefined) overrides.createRuntime = createRuntime;
 

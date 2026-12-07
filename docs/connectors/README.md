@@ -30,7 +30,7 @@ Implemented today: **GitHub** (App auth, incident context, signed intake, two sc
 | Logs / traces | [Loki and Tempo](loki-tempo.md), [Prometheus](prometheus.md) | OSS self-host free; Grafana Cloud allowances | Design-only |
 | Kubernetes / deploy | [Kubernetes](kubernetes.md), [Argo CD](argocd.md) | OSS self-host free | Kubernetes adapter with live proof (kind cluster, events + pod logs); Argo CD design-only |
 | Cloud monitoring | [CloudWatch](cloudwatch.md), [Azure Monitor](azure-monitor.md), [GCP Monitoring](gcp-monitoring.md) | Limited always-free allowances; alert webhooks are unsigned (bridge required) | Design-only |
-| Uptime | [UptimeRobot](uptimerobot.md), [Uptime Kuma](uptime-kuma.md) | UptimeRobot free (50 monitors); Kuma OSS self-host | Design-only |
+| Uptime | [UptimeRobot](uptimerobot.md), [Uptime Kuma](uptime-kuma.md) | UptimeRobot free (50 monitors); Kuma OSS self-host | UptimeRobot design-only; Uptime Kuma bridge-backed `DOWN` trigger implemented (`/metrics` enrichment & live validation follow-up) |
 | Security scanners | [Snyk](snyk.md), [Semgrep](semgrep.md), [Socket](socket.md), [GitGuardian](gitguardian.md), [Trivy](trivy.md), [OSV-Scanner](osv-scanner.md), [Dependency-Track](dependency-track.md), [DefectDojo](defectdojo.md), [Wazuh](wazuh.md), [Falco](falco.md), [CrowdSec](crowdsec.md), [ZAP](zap.md), [Scorecard](scorecard.md) | OSS free; SaaS free tiers vary; Snyk REST API is Enterprise-only | Design-only |
 | Streaming | [Kafka](kafka.md), [Confluent](confluent.md), [Redpanda](redpanda.md), [Aiven Kafka](aiven-kafka.md), [Upstash Kafka](upstash-kafka.md) | Apache Kafka and Aiven free; Confluent/Redpanda trial-only; Upstash discontinued | Design-only |
 | Notification | [Slack](slack.md) | Free workspace | Design-only |

@@ -165,6 +165,8 @@ export type MastraAgentRuntimeOptions = {
 	priceTable?: UsagePriceTable;
 	/** Honest capabilities from the descriptor; defaults to none advertised. */
 	capabilities?: ProviderCapabilities;
+	/** Optional wire-to-canonical tool name map used to record canonical audit names. */
+	toolNameMap?: ReadonlyMap<string, string>;
 };
 
 export type MastraAgentRuntime = CodingAgentRuntime & {
@@ -176,7 +178,7 @@ export type MastraAgentRuntime = CodingAgentRuntime & {
 	readonly totalTokensUsed: number;
 };
 
-function assertValidCaps(caps: AgentTurnCaps): void {
+export function assertValidCaps(caps: AgentTurnCaps): void {
 	const values = [
 		caps.maxOutputTokensPerTurn,
 		caps.maxTaskTokens,
@@ -221,7 +223,7 @@ function assertValidCaps(caps: AgentTurnCaps): void {
 }
 
 /** Honours an already-aborted signal before any provider work. */
-function throwIfAborted(signal: AbortSignal): void {
+export function throwIfAborted(signal: AbortSignal): void {
 	if (!signal.aborted) return;
 	const reason = (signal as AbortSignal & { reason?: unknown }).reason;
 	throw reason ?? Object.assign(new Error("aborted"), { name: "AbortError" });
@@ -235,7 +237,7 @@ function throwIfAborted(signal: AbortSignal): void {
  * live. A partially produced turn is never retried: this runtime does not
  * stream, so a thrown call produced no usable output.
  */
-async function withProviderRetry<T>(
+export async function withProviderRetry<T>(
 	invoke: () => Promise<T>,
 	signal: AbortSignal,
 	providerRetryAttempts: number,
@@ -279,7 +281,7 @@ type RawUsageLike = Record<string, unknown>;
  * the installed @mastra/core@1.79.0 field names; the OpenAI-style aliases are
  * accepted defensively because some OpenAI-compatible gateways report them.
  */
-function mapUsage(
+export function mapUsage(
 	raw: unknown,
 	model: { providerId: string; modelId: string },
 	priceTable: UsagePriceTable | undefined,
@@ -313,7 +315,10 @@ function mapUsage(
  * form and a flattened `toolName`/`name` so provider drift cannot silently
  * drop names; only names are retained — args and payloads are discarded.
  */
-function toolNamesFrom(toolCalls: unknown): string[] {
+export function toolNamesFrom(
+	toolCalls: unknown,
+	toolNameMap?: ReadonlyMap<string, string>,
+): string[] {
 	if (!Array.isArray(toolCalls)) return [];
 	const names: string[] = [];
 	for (const entry of toolCalls) {
@@ -324,10 +329,11 @@ function toolNamesFrom(toolCalls: unknown): string[] {
 			typeof chunk.payload === "object" && chunk.payload !== null
 				? (chunk.payload as Record<string, unknown>)
 				: undefined;
-		const candidate =
+		const rawCandidate =
 			chunk.toolName ?? chunk.name ?? payload?.toolName ?? payload?.name;
-		if (typeof candidate !== "string" || candidate.length === 0) continue;
-		names.push(candidate.slice(0, MAX_TOOL_NAME_LENGTH));
+		if (typeof rawCandidate !== "string" || rawCandidate.length === 0) continue;
+		const resolved = toolNameMap?.get(rawCandidate) ?? rawCandidate;
+		names.push(resolved.slice(0, MAX_TOOL_NAME_LENGTH));
 	}
 	return names;
 }
@@ -453,7 +459,7 @@ export function createMastraAgentRuntime(
 				const finished: AgentTurnRecord = {
 					turn,
 					status: "finished",
-					toolCalls: toolNamesFrom(result.toolCalls),
+					toolCalls: toolNamesFrom(result.toolCalls, options.toolNameMap),
 					summary: result.text === "" ? null : limitSummary(result.text),
 					usage,
 				};
