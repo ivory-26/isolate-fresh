@@ -6,10 +6,19 @@ import {
 	PostgresRateLimitRepository,
 } from "@isolate/db";
 import {
+	AXIOM_WEBHOOK_HEADER_PATTERN,
+	AXIOM_WEBHOOK_MIN_SECRET_LENGTH,
 	GITHUB_WEBHOOK_MIN_SECRET_LENGTH,
 	GRAFANA_WEBHOOK_MIN_SECRET_LENGTH,
+	HONEYCOMB_WEBHOOK_MIN_TOKEN_LENGTH,
+	HONEYCOMB_WEBHOOK_TOKEN_HEADER,
+	KUBERNETES_CLUSTER_ID_PATTERN,
+	KUBERNETES_NAMESPACE_PATTERN,
+	NEWRELIC_ACCOUNT_ID_PATTERN,
 	PAGERDUTY_WEBHOOK_MIN_SECRET_LENGTH,
 	SENTRY_WEBHOOK_MIN_SECRET_LENGTH,
+	SIGNOZ_RULE_ID_PATTERN,
+	SIGNOZ_WEBHOOK_TOKEN_HEADER,
 } from "@isolate/integrations";
 import { asOrganizationId, asUserId } from "@isolate/shared";
 import { z } from "zod";
@@ -26,6 +35,7 @@ import {
 	type IncidentRepositoryRoute,
 	type WebhookRouteBinding,
 } from "./incident-intake.server";
+import { DEFAULT_AXIOM_WEBHOOK_HEADER } from "./incident-intake-connectors.server";
 import { GRAFANA_DEFAULT_TIMESTAMP_HEADER } from "./incident-intake-grafana.server";
 import { createPostgresStore } from "./postgres-store.server";
 import { createTaskService } from "./task-service.server";
@@ -65,6 +75,27 @@ export const WEBHOOK_GITHUB_SECRET_VARIABLE = "WEBHOOK_GITHUB_SECRET";
 export const WEBHOOK_SENTRY_SECRET_VARIABLE = "WEBHOOK_SENTRY_SECRET";
 export const WEBHOOK_GRAFANA_SECRET_VARIABLE = "WEBHOOK_GRAFANA_SECRET";
 export const WEBHOOK_PAGERDUTY_SECRET_VARIABLE = "WEBHOOK_PAGERDUTY_SECRET";
+export const WEBHOOK_AXIOM_SECRET_VARIABLE = "WEBHOOK_AXIOM_SECRET";
+export const WEBHOOK_AXIOM_HEADER_VARIABLE = "WEBHOOK_AXIOM_HEADER";
+export const WEBHOOK_HONEYCOMB_SECRET_VARIABLE = "WEBHOOK_HONEYCOMB_SECRET";
+export const WEBHOOK_HONEYCOMB_TOKEN_HEADER_VARIABLE =
+	"WEBHOOK_HONEYCOMB_TOKEN_HEADER";
+export const WEBHOOK_SIGNOZ_TOKEN_VARIABLE = "WEBHOOK_SIGNOZ_TOKEN";
+export const WEBHOOK_SIGNOZ_TOKEN_HEADER_VARIABLE =
+	"WEBHOOK_SIGNOZ_TOKEN_HEADER";
+export const WEBHOOK_SIGNOZ_BASIC_USER_VARIABLE = "WEBHOOK_SIGNOZ_BASIC_USER";
+export const WEBHOOK_SIGNOZ_BASIC_PASSWORD_VARIABLE =
+	"WEBHOOK_SIGNOZ_BASIC_PASSWORD";
+export const WEBHOOK_DATADOG_SITE_VARIABLE = "WEBHOOK_DATADOG_SITE";
+export const WEBHOOK_NEWRELIC_ACCOUNT_ID_VARIABLE =
+	"WEBHOOK_NEWRELIC_ACCOUNT_ID";
+export const WEBHOOK_SIGNOZ_RULE_ID_VARIABLE = "WEBHOOK_SIGNOZ_RULE_ID";
+export const WEBHOOK_KUBERNETES_CLUSTER_VARIABLE = "WEBHOOK_KUBERNETES_CLUSTER";
+export const WEBHOOK_KUBERNETES_NAMESPACE_VARIABLE =
+	"WEBHOOK_KUBERNETES_NAMESPACE";
+export const UPTIME_KUMA_WEBHOOK_TOKEN_VARIABLE = "UPTIME_KUMA_WEBHOOK_TOKEN";
+export const UPTIME_KUMA_ALLOWLIST_MONITORS_VARIABLE =
+	"UPTIME_KUMA_ALLOWLIST_MONITORS";
 /** Explicit opt-in for an unsigned Grafana contact point (deny by default). */
 export const WEBHOOK_GRAFANA_ALLOW_UNSIGNED_VARIABLE =
 	"WEBHOOK_GRAFANA_ALLOW_UNSIGNED";
@@ -103,6 +134,26 @@ export type IncidentIntakeSettings = {
 	grafanaSecret?: string;
 	/** PagerDuty-mode webhook secret; absent means those deliveries get 503. */
 	pagerdutySecret?: string;
+	/** Direct Axiom shared secret and header name. */
+	axiomSecret?: string;
+	axiomHeaderName: string;
+	/** Direct Honeycomb webhook token secret and header name. */
+	honeycombSecret?: string;
+	honeycombTokenHeader: string;
+	/** Direct SigNoz token or Basic auth credentials. */
+	signozToken?: string;
+	signozTokenHeader: string;
+	signozBasicUser?: string;
+	signozBasicPassword?: string;
+	/** Optional vendor normalization defaults. */
+	datadogSite?: string;
+	newrelicAccountId?: string;
+	signozRuleId?: string;
+	kubernetesCluster?: string;
+	kubernetesNamespace?: string;
+	/** Direct Uptime Kuma bridge secret + allowlisted monitor IDs. */
+	uptimeKumaSecret?: string;
+	uptimeKumaAllowlistedMonitorIds: readonly string[];
 	/** `WEBHOOK_GRAFANA_ALLOW_UNSIGNED=true`; false by default. */
 	grafanaAllowUnsigned: boolean;
 	/** Configured Grafana timestamp header; also drives mode selection. */
@@ -121,41 +172,97 @@ export type IncidentIntakeSettings = {
 };
 
 const GRAFANA_HEADER_NAME_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+const SIGNOZ_MIN_SECRET_LENGTH = 16;
 
-const settingsSchema = z.strictObject({
-	signingSecret: z.string().min(WEBHOOK_MIN_SECRET_LENGTH).optional(),
-	githubSecret: z.string().min(GITHUB_WEBHOOK_MIN_SECRET_LENGTH).optional(),
-	sentrySecret: z.string().min(SENTRY_WEBHOOK_MIN_SECRET_LENGTH).optional(),
-	grafanaSecret: z.string().min(GRAFANA_WEBHOOK_MIN_SECRET_LENGTH).optional(),
-	pagerdutySecret: z
-		.string()
-		.min(PAGERDUTY_WEBHOOK_MIN_SECRET_LENGTH)
-		.optional(),
-	grafanaAllowUnsigned: z.boolean(),
-	grafanaTimestampHeader: z
-		.string()
-		.trim()
-		.regex(GRAFANA_HEADER_NAME_PATTERN, "invalid header name"),
-	organizationId: z.uuid(),
-	actorId: z.uuid(),
-	actorRole: z.enum(["owner", "admin", "member"]).default("member"),
-	repositoryId: z.uuid(),
-	branch: submitTaskSchema.shape.branch,
-	workflowDefinitionId: z.uuid(),
-	workflowVersion: z.number().int().min(1).max(2147483647),
-	fileOwnership: submitTaskSchema.shape.fileOwnership,
-	service: z.string().trim().min(1).max(128).optional(),
-	maxAgentTurns: z.number().int().min(1).max(50).optional(),
-	jobTimeoutMs: z.number().int().min(1000).max(3_600_000).optional(),
-});
+const settingsSchema = z
+	.strictObject({
+		signingSecret: z.string().min(WEBHOOK_MIN_SECRET_LENGTH).optional(),
+		githubSecret: z.string().min(GITHUB_WEBHOOK_MIN_SECRET_LENGTH).optional(),
+		sentrySecret: z.string().min(SENTRY_WEBHOOK_MIN_SECRET_LENGTH).optional(),
+		grafanaSecret: z.string().min(GRAFANA_WEBHOOK_MIN_SECRET_LENGTH).optional(),
+		pagerdutySecret: z
+			.string()
+			.min(PAGERDUTY_WEBHOOK_MIN_SECRET_LENGTH)
+			.optional(),
+		axiomSecret: z.string().min(AXIOM_WEBHOOK_MIN_SECRET_LENGTH).optional(),
+		axiomHeaderName: z
+			.string()
+			.trim()
+			.regex(AXIOM_WEBHOOK_HEADER_PATTERN, "invalid header name"),
+		honeycombSecret: z
+			.string()
+			.min(HONEYCOMB_WEBHOOK_MIN_TOKEN_LENGTH)
+			.optional(),
+		honeycombTokenHeader: z
+			.string()
+			.trim()
+			.regex(GRAFANA_HEADER_NAME_PATTERN, "invalid header name"),
+		signozToken: z.string().min(SIGNOZ_MIN_SECRET_LENGTH).optional(),
+		signozTokenHeader: z
+			.string()
+			.trim()
+			.regex(GRAFANA_HEADER_NAME_PATTERN, "invalid header name"),
+		signozBasicUser: z.string().trim().min(1).max(128).optional(),
+		signozBasicPassword: z.string().min(SIGNOZ_MIN_SECRET_LENGTH).optional(),
+		datadogSite: z.string().trim().min(1).max(256).optional(),
+		newrelicAccountId: z
+			.string()
+			.trim()
+			.regex(NEWRELIC_ACCOUNT_ID_PATTERN)
+			.optional(),
+		signozRuleId: z.string().trim().regex(SIGNOZ_RULE_ID_PATTERN).optional(),
+		kubernetesCluster: z
+			.string()
+			.trim()
+			.regex(KUBERNETES_CLUSTER_ID_PATTERN)
+			.optional(),
+		kubernetesNamespace: z
+			.string()
+			.trim()
+			.regex(KUBERNETES_NAMESPACE_PATTERN)
+			.optional(),
+		uptimeKumaSecret: z.string().min(WEBHOOK_MIN_SECRET_LENGTH).optional(),
+		uptimeKumaAllowlistedMonitorIds: z
+			.array(z.string().trim().min(1).max(64))
+			.max(100),
+		grafanaAllowUnsigned: z.boolean(),
+		grafanaTimestampHeader: z
+			.string()
+			.trim()
+			.regex(GRAFANA_HEADER_NAME_PATTERN, "invalid header name"),
+		organizationId: z.uuid(),
+		actorId: z.uuid(),
+		actorRole: z.enum(["owner", "admin", "member"]).default("member"),
+		repositoryId: z.uuid(),
+		branch: submitTaskSchema.shape.branch,
+		workflowDefinitionId: z.uuid(),
+		workflowVersion: z.number().int().min(1).max(2147483647),
+		fileOwnership: submitTaskSchema.shape.fileOwnership,
+		service: z.string().trim().min(1).max(128).optional(),
+		maxAgentTurns: z.number().int().min(1).max(50).optional(),
+		jobTimeoutMs: z.number().int().min(1000).max(3_600_000).optional(),
+	})
+	.refine(
+		(v) =>
+			(v.signozBasicUser === undefined) ===
+			(v.signozBasicPassword === undefined),
+		{ message: "signoz basic auth requires both user and password" },
+	);
 
-function fileOwnershipFrom(env: Record<string, string | undefined>): string[] {
-	const raw = env[WEBHOOK_FILE_OWNERSHIP_VARIABLE];
+function commaListFrom(
+	env: Record<string, string | undefined>,
+	name: string,
+): string[] {
+	const raw = env[name];
 	if (raw === undefined) return [];
 	return raw
 		.split(",")
 		.map((entry) => entry.trim())
 		.filter((entry) => entry.length > 0);
+}
+
+function fileOwnershipFrom(env: Record<string, string | undefined>): string[] {
+	return commaListFrom(env, WEBHOOK_FILE_OWNERSHIP_VARIABLE);
 }
 
 /**
@@ -184,11 +291,13 @@ function allowUnsignedFrom(env: Record<string, string | undefined>): boolean {
 }
 
 /** Configured timestamp header name, or the documented default. */
-function grafanaTimestampHeaderFrom(
+function headerNameFrom(
 	env: Record<string, string | undefined>,
+	variable: string,
+	fallback: string,
 ): string {
-	const raw = secretFrom(env, GRAFANA_WEBHOOK_TIMESTAMP_HEADER_VARIABLE);
-	return raw === undefined ? GRAFANA_DEFAULT_TIMESTAMP_HEADER : raw.trim();
+	const raw = secretFrom(env, variable);
+	return raw === undefined ? fallback : raw.trim();
 }
 
 /** Returns null when any required binding value is absent or invalid. */
@@ -200,14 +309,71 @@ export function readIncidentIntakeSettings(
 	const sentrySecret = secretFrom(env, WEBHOOK_SENTRY_SECRET_VARIABLE);
 	const grafanaSecret = secretFrom(env, WEBHOOK_GRAFANA_SECRET_VARIABLE);
 	const pagerdutySecret = secretFrom(env, WEBHOOK_PAGERDUTY_SECRET_VARIABLE);
+	const axiomSecret = secretFrom(env, WEBHOOK_AXIOM_SECRET_VARIABLE);
+	const honeycombSecret = secretFrom(env, WEBHOOK_HONEYCOMB_SECRET_VARIABLE);
+	const signozToken = secretFrom(env, WEBHOOK_SIGNOZ_TOKEN_VARIABLE);
+	const signozBasicUser = secretFrom(env, WEBHOOK_SIGNOZ_BASIC_USER_VARIABLE);
+	const signozBasicPassword = secretFrom(
+		env,
+		WEBHOOK_SIGNOZ_BASIC_PASSWORD_VARIABLE,
+	);
+	const uptimeKumaSecret = secretFrom(env, UPTIME_KUMA_WEBHOOK_TOKEN_VARIABLE);
+	const datadogSite = secretFrom(env, WEBHOOK_DATADOG_SITE_VARIABLE);
+	const newrelicAccountId = secretFrom(
+		env,
+		WEBHOOK_NEWRELIC_ACCOUNT_ID_VARIABLE,
+	);
+	const signozRuleId = secretFrom(env, WEBHOOK_SIGNOZ_RULE_ID_VARIABLE);
+	const kubernetesCluster = secretFrom(
+		env,
+		WEBHOOK_KUBERNETES_CLUSTER_VARIABLE,
+	);
+	const kubernetesNamespace = secretFrom(
+		env,
+		WEBHOOK_KUBERNETES_NAMESPACE_VARIABLE,
+	);
 	const parsed = settingsSchema.safeParse({
 		...(signingSecret === undefined ? {} : { signingSecret }),
 		...(githubSecret === undefined ? {} : { githubSecret }),
 		...(sentrySecret === undefined ? {} : { sentrySecret }),
 		...(grafanaSecret === undefined ? {} : { grafanaSecret }),
 		...(pagerdutySecret === undefined ? {} : { pagerdutySecret }),
+		...(axiomSecret === undefined ? {} : { axiomSecret }),
+		axiomHeaderName: headerNameFrom(
+			env,
+			WEBHOOK_AXIOM_HEADER_VARIABLE,
+			DEFAULT_AXIOM_WEBHOOK_HEADER,
+		),
+		...(honeycombSecret === undefined ? {} : { honeycombSecret }),
+		honeycombTokenHeader: headerNameFrom(
+			env,
+			WEBHOOK_HONEYCOMB_TOKEN_HEADER_VARIABLE,
+			HONEYCOMB_WEBHOOK_TOKEN_HEADER,
+		),
+		...(signozToken === undefined ? {} : { signozToken }),
+		signozTokenHeader: headerNameFrom(
+			env,
+			WEBHOOK_SIGNOZ_TOKEN_HEADER_VARIABLE,
+			SIGNOZ_WEBHOOK_TOKEN_HEADER,
+		),
+		...(signozBasicUser === undefined ? {} : { signozBasicUser }),
+		...(signozBasicPassword === undefined ? {} : { signozBasicPassword }),
+		...(datadogSite === undefined ? {} : { datadogSite }),
+		...(newrelicAccountId === undefined ? {} : { newrelicAccountId }),
+		...(signozRuleId === undefined ? {} : { signozRuleId }),
+		...(kubernetesCluster === undefined ? {} : { kubernetesCluster }),
+		...(kubernetesNamespace === undefined ? {} : { kubernetesNamespace }),
+		...(uptimeKumaSecret === undefined ? {} : { uptimeKumaSecret }),
+		uptimeKumaAllowlistedMonitorIds: commaListFrom(
+			env,
+			UPTIME_KUMA_ALLOWLIST_MONITORS_VARIABLE,
+		),
 		grafanaAllowUnsigned: allowUnsignedFrom(env),
-		grafanaTimestampHeader: grafanaTimestampHeaderFrom(env),
+		grafanaTimestampHeader: headerNameFrom(
+			env,
+			GRAFANA_WEBHOOK_TIMESTAMP_HEADER_VARIABLE,
+			GRAFANA_DEFAULT_TIMESTAMP_HEADER,
+		),
 		organizationId: env[WEBHOOK_ORGANIZATION_ID_VARIABLE],
 		actorId: env[WEBHOOK_ACTOR_ID_VARIABLE],
 		actorRole: env[WEBHOOK_ACTOR_ROLE_VARIABLE] ?? "member",
@@ -249,6 +415,44 @@ export function readIncidentIntakeSettings(
 		...(parsed.data.pagerdutySecret === undefined
 			? {}
 			: { pagerdutySecret: parsed.data.pagerdutySecret }),
+		...(parsed.data.axiomSecret === undefined
+			? {}
+			: { axiomSecret: parsed.data.axiomSecret }),
+		axiomHeaderName: parsed.data.axiomHeaderName,
+		...(parsed.data.honeycombSecret === undefined
+			? {}
+			: { honeycombSecret: parsed.data.honeycombSecret }),
+		honeycombTokenHeader: parsed.data.honeycombTokenHeader,
+		...(parsed.data.signozToken === undefined
+			? {}
+			: { signozToken: parsed.data.signozToken }),
+		signozTokenHeader: parsed.data.signozTokenHeader,
+		...(parsed.data.signozBasicUser === undefined
+			? {}
+			: { signozBasicUser: parsed.data.signozBasicUser }),
+		...(parsed.data.signozBasicPassword === undefined
+			? {}
+			: { signozBasicPassword: parsed.data.signozBasicPassword }),
+		...(parsed.data.datadogSite === undefined
+			? {}
+			: { datadogSite: parsed.data.datadogSite }),
+		...(parsed.data.newrelicAccountId === undefined
+			? {}
+			: { newrelicAccountId: parsed.data.newrelicAccountId }),
+		...(parsed.data.signozRuleId === undefined
+			? {}
+			: { signozRuleId: parsed.data.signozRuleId }),
+		...(parsed.data.kubernetesCluster === undefined
+			? {}
+			: { kubernetesCluster: parsed.data.kubernetesCluster }),
+		...(parsed.data.kubernetesNamespace === undefined
+			? {}
+			: { kubernetesNamespace: parsed.data.kubernetesNamespace }),
+		...(parsed.data.uptimeKumaSecret === undefined
+			? {}
+			: { uptimeKumaSecret: parsed.data.uptimeKumaSecret }),
+		uptimeKumaAllowlistedMonitorIds:
+			parsed.data.uptimeKumaAllowlistedMonitorIds,
 		grafanaAllowUnsigned: parsed.data.grafanaAllowUnsigned,
 		grafanaTimestampHeader: parsed.data.grafanaTimestampHeader,
 		binding: {
@@ -436,6 +640,11 @@ export function hasConfiguredIntakeMode(
 		settings.sentrySecret !== undefined ||
 		settings.grafanaSecret !== undefined ||
 		settings.pagerdutySecret !== undefined ||
+		settings.axiomSecret !== undefined ||
+		settings.honeycombSecret !== undefined ||
+		settings.signozToken !== undefined ||
+		settings.signozBasicPassword !== undefined ||
+		settings.uptimeKumaSecret !== undefined ||
 		settings.grafanaAllowUnsigned
 	);
 }
@@ -480,6 +689,23 @@ export function getIncidentIntake(
 		sentrySecret: settings.sentrySecret ?? null,
 		grafanaSecret: settings.grafanaSecret ?? null,
 		pagerdutySecret: settings.pagerdutySecret ?? null,
+		axiomHeaderName: settings.axiomHeaderName,
+		axiomSecret: settings.axiomSecret ?? null,
+		honeycombTokenHeader: settings.honeycombTokenHeader,
+		honeycombSecret: settings.honeycombSecret ?? null,
+		signozCredentials: {
+			basicUser: settings.signozBasicUser ?? null,
+			basicPassword: settings.signozBasicPassword ?? null,
+			token: settings.signozToken ?? null,
+			tokenHeader: settings.signozTokenHeader,
+		},
+		datadogSite: settings.datadogSite ?? null,
+		newrelicAccountId: settings.newrelicAccountId ?? null,
+		signozRuleId: settings.signozRuleId ?? null,
+		kubernetesCluster: settings.kubernetesCluster ?? null,
+		kubernetesNamespace: settings.kubernetesNamespace ?? null,
+		uptimeKumaSecret: settings.uptimeKumaSecret ?? null,
+		uptimeKumaAllowlistedMonitorIds: settings.uptimeKumaAllowlistedMonitorIds,
 		grafanaAllowUnsigned: settings.grafanaAllowUnsigned,
 		grafanaTimestampHeader: settings.grafanaTimestampHeader,
 		binding: settings.binding,

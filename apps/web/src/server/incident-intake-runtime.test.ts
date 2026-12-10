@@ -218,4 +218,53 @@ describe("incident intake budget", () => {
 		});
 		expect(route?.budget).toBeUndefined();
 	});
+
+	test("extended connector secrets and Uptime Kuma settings validate independently", () => {
+		const axiom = readIncidentIntakeSettings({
+			...binding,
+			WEBHOOK_AXIOM_SECRET: "fabricated-axiom-secret-012345",
+			WEBHOOK_AXIOM_HEADER: "x-custom-axiom",
+		});
+		expect(axiom?.axiomSecret).toBe("fabricated-axiom-secret-012345");
+		expect(axiom?.axiomHeaderName).toBe("x-custom-axiom");
+		expect(axiom !== null && hasConfiguredIntakeMode(axiom)).toBe(true);
+
+		const honeycomb = readIncidentIntakeSettings({
+			...binding,
+			WEBHOOK_HONEYCOMB_SECRET: "fabricated-honeycomb-secret-1",
+		});
+		expect(honeycomb?.honeycombSecret).toBe("fabricated-honeycomb-secret-1");
+		expect(honeycomb !== null && hasConfiguredIntakeMode(honeycomb)).toBe(true);
+
+		const signoz = readIncidentIntakeSettings({
+			...binding,
+			WEBHOOK_SIGNOZ_BASIC_USER: "isolate",
+			WEBHOOK_SIGNOZ_BASIC_PASSWORD: "fabricated-signoz-password-1",
+			WEBHOOK_SIGNOZ_TOKEN: "fabricated-signoz-token-01",
+		});
+		expect(signoz?.signozBasicUser).toBe("isolate");
+		expect(signoz?.signozToken).toBe("fabricated-signoz-token-01");
+		expect(signoz !== null && hasConfiguredIntakeMode(signoz)).toBe(true);
+
+		// Half-configured Basic auth fails closed
+		expect(
+			readIncidentIntakeSettings({
+				...binding,
+				WEBHOOK_SIGNOZ_BASIC_USER: "isolate",
+			}),
+		).toBeNull();
+
+		const kuma = readIncidentIntakeSettings({
+			...binding,
+			UPTIME_KUMA_WEBHOOK_TOKEN: GENERIC_SECRET,
+			UPTIME_KUMA_ALLOWLIST_MONITORS: "42, api-health ",
+			WEBHOOK_NEWRELIC_ACCOUNT_ID: "123456",
+			WEBHOOK_KUBERNETES_CLUSTER: "prod-east",
+		});
+		expect(kuma?.uptimeKumaSecret).toBe(GENERIC_SECRET);
+		expect(kuma?.uptimeKumaAllowlistedMonitorIds).toEqual(["42", "api-health"]);
+		expect(kuma?.newrelicAccountId).toBe("123456");
+		expect(kuma?.kubernetesCluster).toBe("prod-east");
+		expect(kuma !== null && hasConfiguredIntakeMode(kuma)).toBe(true);
+	});
 });
