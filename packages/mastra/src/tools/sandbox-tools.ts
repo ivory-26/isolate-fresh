@@ -377,6 +377,47 @@ export function createSandboxToolImplementations(
 	};
 }
 
+/**
+ * Sandbox-tool input schemas exported so model runtimes emit concrete JSON
+ * Schema `properties` and `required` lists for every exposed tool.
+ */
+export const SANDBOX_TOOL_INPUT_SCHEMAS: Readonly<
+	Partial<Record<ToolName, z.ZodType>>
+> = {
+	"repo.read_file": ReadFileArgs,
+	"repo.list_files": ListFilesArgs,
+	"repo.search": SearchArgs,
+	"sandbox.exec": ExecArgs,
+	"git.read": GitReadArgs,
+	"git.diff_summary": NoArgs,
+	"repo.write_file": WriteFileArgs,
+	"git.commit_local": CommitArgs,
+	"git.push_branch": NoArgs,
+	"github.create_pull_request": NoArgs,
+	"github.merge_pull_request": NoArgs,
+	"db.migrate": NoArgs,
+	"deploy.request": NoArgs,
+};
+
+/** Concise tool descriptions pairing with `SANDBOX_TOOL_INPUT_SCHEMAS`. */
+export const SANDBOX_TOOL_DESCRIPTIONS: Readonly<
+	Partial<Record<ToolName, string>>
+> = {
+	"repo.read_file": "Read UTF-8 content from a repository-relative file path.",
+	"repo.list_files":
+		'List entries under a repository-relative directory (pass "." for the repository root).',
+	"repo.search": "Search text across repository files.",
+	"sandbox.exec": "Run a read-only argv command inside the sandbox workspace.",
+	"git.read":
+		"Run a read-only git subcommand (for example status, diff, log, show).",
+	"git.diff_summary":
+		"Return committed/tracked diff stats (run git.commit_local first so newly created untracked files are committed).",
+	"repo.write_file":
+		"Write UTF-8 content to a repository-relative path within task file ownership.",
+	"git.commit_local":
+		"Stage and commit all pending modified or newly created owned files to the local task branch.",
+};
+
 export type SandboxToolWiringOptions = {
 	/** Optional audit sink only; there is no approval bypass. */
 	onDecision?: (record: ToolDecisionRecord) => Promise<void> | void;
@@ -395,6 +436,8 @@ export function wireSandboxTools(
 	return wirePlatformTools({
 		policy: createRiskTablePolicy(SANDBOX_TOOL_RISKS),
 		implementations: createSandboxToolImplementations(backend),
+		inputSchemas: SANDBOX_TOOL_INPUT_SCHEMAS,
+		descriptions: SANDBOX_TOOL_DESCRIPTIONS,
 		onDecision: options.onDecision,
 	});
 }

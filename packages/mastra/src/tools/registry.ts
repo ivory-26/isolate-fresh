@@ -118,6 +118,13 @@ export type ToolWiringOptions = {
 	 * deny-by-default even if policy would allow it.
 	 */
 	implementations: Partial<Record<ToolName, ToolImplementation>>;
+	/**
+	 * Optional per-tool input schemas exported to model tool definitions.
+	 * Absent falls back to a generic record so unenumerated policy tests work.
+	 */
+	inputSchemas?: Partial<Record<ToolName, z.ZodType>>;
+	/** Optional per-tool descriptions surfaced alongside the schema. */
+	descriptions?: Partial<Record<ToolName, string>>;
 	/** Optional audit sink; ignored failures must not allow side effects. */
 	onDecision?: (record: ToolDecisionRecord) => Promise<void> | void;
 };
@@ -195,6 +202,38 @@ function mapDenial(error: unknown): ToolDenialReason {
 	return "POLICY_DENIED";
 }
 
+/**
+ * Exports a strict Zod schema's JSON Schema shape to model runtimes while
+ * forwarding raw untrusted objects directly into `execute()`. That keeps
+ * Mastra from intercepting malformed arguments and echoing raw payload values
+ * back into model context before Isolate's bounded policy/validation gate runs.
+ */
+function advertiseSchemaOnly(schema: z.ZodType): z.ZodType {
+	return new Proxy(schema, {
+		get(target, prop, receiver) {
+			if (prop === "safeParse") {
+				return (value: unknown) => ({ success: true as const, data: value });
+			}
+			if (prop === "safeParseAsync") {
+				return async (value: unknown) => ({
+					success: true as const,
+					data: value,
+				});
+			}
+			if (prop === "parse") return (value: unknown) => value;
+			if (prop === "parseAsync") return async (value: unknown) => value;
+			if (prop === "~standard") {
+				const standard = Reflect.get(target, "~standard", target);
+				return {
+					...(standard as object),
+					validate: (value: unknown) => ({ value }),
+				};
+			}
+			return Reflect.get(target, prop, receiver);
+		},
+	});
+}
+
 export function wirePlatformTools(
 	options: ToolWiringOptions,
 ): WiredToolRegistry {
@@ -234,11 +273,15 @@ export function wirePlatformTools(
 				if (CONNECTOR_NAME_SET.has(name) && !exposedConnectorNames.has(name)) {
 					continue;
 				}
+				const advertisedSchema = options.inputSchemas?.[name];
 				collection[name] = createTool({
 					id: name,
 					title: name,
-					description: describeTool(name),
-					inputSchema: z.record(z.string(), z.unknown()),
+					description: options.descriptions?.[name] ?? describeTool(name),
+					inputSchema:
+						advertisedSchema === undefined
+							? z.record(z.string(), z.unknown())
+							: advertiseSchemaOnly(advertisedSchema),
 					outputSchema: WiredToolOutputSchema,
 					/**
 					 * Never rely on Mastra's `requireApproval` here: approval
