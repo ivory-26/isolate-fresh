@@ -66,6 +66,7 @@ async function handleWebhookRequest(request: Request): Promise<Response> {
 		result = await intake.acceptIncident({
 			rawBody,
 			headers: request.headers,
+			pathname: new URL(request.url).pathname,
 		});
 	} catch {
 		return reject("UNAVAILABLE");

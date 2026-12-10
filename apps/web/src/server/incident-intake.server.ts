@@ -9,11 +9,15 @@ import {
 	GITHUB_EVENT_HEADER,
 	type GitHubIncidentEvent,
 	GRAFANA_SIGNATURE_HEADER,
+	HONEYCOMB_DELIVERY_HEADER,
+	HONEYCOMB_WEBHOOK_TOKEN_HEADER,
 	normalizeGitHubIncident,
 	normalizeGitHubRef,
 	PAGERDUTY_SIGNATURE_HEADER,
 	SENTRY_RESOURCE_HEADER,
 	SENTRY_SIGNATURE_HEADER,
+	SIGNOZ_WEBHOOK_TOKEN_HEADER,
+	UPTIME_KUMA_TOKEN_HEADER,
 	verifyGitHubWebhook,
 } from "@isolate/integrations";
 import {
@@ -53,11 +57,22 @@ import type {
 	ConnectorIntakeOutcome,
 } from "./incident-intake-adapter.server";
 import {
+	BRIDGE_CONNECTOR_MODES,
+	type BridgeConnectorMode,
+	type ConnectorAdapterConfig,
+	type ConnectorAdapterResult,
+	DEFAULT_AXIOM_WEBHOOK_HEADER,
+	ingestConnectorDelivery,
+	isBridgeConnectorMode,
+	type SignozCredentialsConfig,
+} from "./incident-intake-connectors.server";
+import {
 	GRAFANA_DEFAULT_TIMESTAMP_HEADER,
 	verifyAndNormalizeGrafana,
 } from "./incident-intake-grafana.server";
 import { verifyAndNormalizePagerDuty } from "./incident-intake-pagerduty.server";
 import { verifyAndNormalizeSentry } from "./incident-intake-sentry.server";
+import { ingestUptimeKumaDelivery } from "./incident-intake-uptime-kuma.server";
 import {
 	type IntegrationSubscriptionRecord,
 	resolveSubscriptionMatch,
@@ -133,6 +148,8 @@ export type IncidentRequestHeaders =
 export type IncidentIntakeRequest = {
 	rawBody: string | Uint8Array;
 	headers: IncidentRequestHeaders;
+	/** Optional request pathname (`/api/webhooks/<vendor>`) for explicit routing. */
+	pathname?: string | null;
 	/** Test seam: the instant this delivery is judged against. */
 	now?: Date | number;
 };
@@ -280,7 +297,9 @@ export type IncidentIntakeMode =
 	| "github"
 	| "sentry"
 	| "grafana"
-	| "pagerduty";
+	| "pagerduty"
+	| BridgeConnectorMode
+	| "uptime-kuma";
 
 export type IncidentIntakeDependencies = {
 	/** Server-only HMAC secret for generic deliveries (`WEBHOOK_SIGNING_SECRET`). */
@@ -296,6 +315,24 @@ export type IncidentIntakeDependencies = {
 	grafanaSecret?: string | null;
 	/** `WEBHOOK_PAGERDUTY_SECRET`; absent means PagerDuty deliveries get 503. */
 	pagerdutySecret?: string | null;
+	/** Optional direct Axiom shared header + secret (`WEBHOOK_AXIOM_*`). */
+	axiomHeaderName?: string | null;
+	axiomSecret?: string | null;
+	/** Optional direct Honeycomb webhook token header + secret (`WEBHOOK_HONEYCOMB_*`). */
+	honeycombTokenHeader?: string | null;
+	honeycombSecret?: string | null;
+	/** Optional direct SigNoz Basic or shared-token credentials (`WEBHOOK_SIGNOZ_*`). */
+	signozCredentials?: SignozCredentialsConfig | null;
+	/** Optional connector normalization defaults. */
+	datadogSite?: string | null;
+	newrelicAccountId?: string | null;
+	signozRuleId?: string | null;
+	kubernetesCluster?: string | null;
+	kubernetesNamespace?: string | null;
+	kubernetesProduction?: boolean;
+	/** Optional Uptime Kuma bridge secret + monitor allowlist. */
+	uptimeKumaSecret?: string | null;
+	uptimeKumaAllowlistedMonitorIds?: readonly string[];
 	/**
 	 * `WEBHOOK_GRAFANA_ALLOW_UNSIGNED=true`: accept Grafana deliveries that carry
 	 * no signature at all. Deny-by-default; a claimed but unverifiable signature
@@ -504,10 +541,41 @@ export function buildIncidentGoalFor(
  * provider headers resolves deterministically and fails the chosen verifier,
  * rather than trying secrets in turn.
  */
+const EXPLICIT_WEBHOOK_PATH_MODES: ReadonlySet<string> = new Set<string>([
+	"github",
+	"sentry",
+	"grafana",
+	"pagerduty",
+	"uptime-kuma",
+	...BRIDGE_CONNECTOR_MODES,
+]);
+
+function webhookModeFromPathname(
+	pathname: string | null | undefined,
+): IncidentIntakeMode | null {
+	if (typeof pathname !== "string") return null;
+	const match = /(?:^|\/api\/webhooks)\/([a-z0-9-]+)\/?$/i.exec(
+		pathname.trim(),
+	);
+	if (match === null) return null;
+	const candidate = (match[1] ?? "").toLowerCase();
+	return EXPLICIT_WEBHOOK_PATH_MODES.has(candidate)
+		? (candidate as IncidentIntakeMode)
+		: null;
+}
+
 export function detectIncidentIntakeMode(
 	headers: IncidentRequestHeaders,
-	options: { grafanaTimestampHeader?: string | null } = {},
+	options: {
+		grafanaTimestampHeader?: string | null;
+		pathname?: string | null;
+		axiomHeaderName?: string | null;
+		honeycombTokenHeader?: string | null;
+		signozTokenHeader?: string | null;
+	} = {},
 ): IncidentIntakeMode {
+	const pathMode = webhookModeFromPathname(options.pathname);
+	if (pathMode !== null) return pathMode;
 	if (hasHeader(headers, GITHUB_EVENT_HEADER)) return "github";
 	if (
 		hasHeader(headers, SENTRY_SIGNATURE_HEADER) ||
@@ -525,6 +593,32 @@ export function detectIncidentIntakeMode(
 	)
 		return "grafana";
 	if (hasHeader(headers, PAGERDUTY_SIGNATURE_HEADER)) return "pagerduty";
+	if (hasHeader(headers, UPTIME_KUMA_TOKEN_HEADER)) return "uptime-kuma";
+	const honeycombTokenHeader =
+		options.honeycombTokenHeader === undefined
+			? HONEYCOMB_WEBHOOK_TOKEN_HEADER
+			: options.honeycombTokenHeader;
+	if (
+		(honeycombTokenHeader !== null &&
+			hasHeader(headers, honeycombTokenHeader)) ||
+		hasHeader(headers, HONEYCOMB_DELIVERY_HEADER)
+	) {
+		return "honeycomb";
+	}
+	const signozTokenHeader =
+		options.signozTokenHeader === undefined
+			? SIGNOZ_WEBHOOK_TOKEN_HEADER
+			: options.signozTokenHeader;
+	if (signozTokenHeader !== null && hasHeader(headers, signozTokenHeader)) {
+		return "signoz";
+	}
+	const axiomHeaderName =
+		options.axiomHeaderName === undefined
+			? DEFAULT_AXIOM_WEBHOOK_HEADER
+			: options.axiomHeaderName;
+	if (axiomHeaderName !== null && hasHeader(headers, axiomHeaderName)) {
+		return "axiom";
+	}
 	return "generic";
 }
 
@@ -969,6 +1063,104 @@ const CONNECTOR_FAILURE_CODE: Record<
 	invalid_input: "INVALID_INPUT",
 };
 
+function connectorAdapterConfigFrom(
+	deps: IncidentIntakeDependencies,
+): ConnectorAdapterConfig {
+	return {
+		signingSecret: deps.signingSecret,
+		axiomHeaderName: deps.axiomHeaderName,
+		axiomSecret: deps.axiomSecret,
+		honeycombTokenHeader: deps.honeycombTokenHeader,
+		honeycombSecret: deps.honeycombSecret,
+		signozCredentials: deps.signozCredentials,
+		datadogSite: deps.datadogSite,
+		newrelicAccountId: deps.newrelicAccountId,
+		signozRuleId: deps.signozRuleId,
+		kubernetesCluster: deps.kubernetesCluster,
+		kubernetesNamespace: deps.kubernetesNamespace,
+		kubernetesProduction: deps.kubernetesProduction,
+	};
+}
+
+function runConnectorOrUptimeKumaAdapter(
+	deps: IncidentIntakeDependencies,
+	request: IncidentIntakeRequest,
+	context: AcceptanceContext,
+	mode: BridgeConnectorMode | "uptime-kuma",
+): ConnectorAdapterResult {
+	if (mode === "uptime-kuma") {
+		return ingestUptimeKumaDelivery({
+			rawBody: request.rawBody,
+			headers: request.headers,
+			bridgeSecret: deps.uptimeKumaSecret,
+			signingSecret: deps.signingSecret,
+			allowlistedMonitorIds: deps.uptimeKumaAllowlistedMonitorIds,
+			nowMs: context.nowMs,
+		});
+	}
+	return ingestConnectorDelivery({
+		mode,
+		rawBody: request.rawBody,
+		headers: request.headers,
+		nowMs: context.nowMs,
+		config: connectorAdapterConfigFrom(deps),
+	});
+}
+
+async function acceptConnectorOrUptimeKumaIncident(
+	deps: IncidentIntakeDependencies,
+	request: IncidentIntakeRequest,
+	context: AcceptanceContext,
+	mode: BridgeConnectorMode | "uptime-kuma",
+): Promise<IncidentIntakeResult> {
+	const outcome = runConnectorOrUptimeKumaAdapter(deps, request, context, mode);
+	if (!outcome.ok) return { ok: false, code: outcome.code };
+	if (outcome.kind === "ignored") {
+		return {
+			ok: true,
+			accepted: false,
+			deduped: false,
+			throttled: false,
+			ignored: true,
+		};
+	}
+
+	const repository = deps.incidentRepository;
+	if (repository !== undefined && repository !== null) {
+		return acceptProviderSignal(
+			deps,
+			context,
+			outcome.signal,
+			outcome.deliveryId,
+			repository,
+		);
+	}
+	if (mode !== "uptime-kuma") return { ok: false, code: "UNAVAILABLE" };
+
+	const prior = await lookupPriorTask(
+		deps,
+		{
+			organizationId: context.organizationId,
+			source: outcome.signal.source,
+			fingerprint: outcome.signal.fingerprint,
+		},
+		context.nowMs,
+	);
+	if (prior === undefined) return { ok: false, code: "UNAVAILABLE" };
+	if (prior !== null) {
+		return {
+			ok: true,
+			taskId: prior.taskId,
+			jobId: prior.jobId,
+			deduped: true,
+		};
+	}
+	return createTaskForSignal(deps, context, outcome.signal, {
+		incidentSource: outcome.signal.source,
+		incidentFingerprint: outcome.signal.fingerprint,
+	});
+}
+
 /**
  * First-batch adapter mode (Sentry, Grafana, PagerDuty): verify with the mode's
  * own secret, normalize with the mode's own adapter, then the shared provider
@@ -1201,6 +1393,58 @@ function ingestIncident(
 				severity: signal?.severity ?? "info",
 				fingerprint:
 					signal?.fingerprint ?? deliveryBodyFingerprint(request.rawBody),
+				lifecycle: "open",
+			},
+		};
+	}
+
+	if (mode === "uptime-kuma" || isBridgeConnectorMode(mode)) {
+		const outcome = runConnectorOrUptimeKumaAdapter(
+			deps,
+			request,
+			context,
+			mode,
+		);
+		if (!outcome.ok) {
+			return {
+				ok: false,
+				code: outcome.code,
+				connectorId: mode,
+				verification: outcome.verification,
+				reasonCode: outcome.reasonCode ?? rejectionReason(outcome.code),
+			};
+		}
+		if (outcome.kind === "ignored") {
+			return {
+				ok: true,
+				event: {
+					connectorId: mode,
+					verification: outcome.verification,
+					deliveryId: outcome.deliveryId,
+					bodySha256,
+					signal: null,
+					hints: outcome.eventHints,
+					eventKind: `${mode}_lifecycle`.slice(0, 64),
+					severity: outcome.eventHints.severity,
+					fingerprint:
+						outcome.eventHints.fingerprint ??
+						deliveryBodyFingerprint(request.rawBody),
+					lifecycle: outcome.eventHints.lifecycle,
+				},
+			};
+		}
+		return {
+			ok: true,
+			event: {
+				connectorId: mode,
+				verification: outcome.verification,
+				deliveryId: outcome.deliveryId,
+				bodySha256,
+				signal: outcome.signal,
+				hints: outcome.eventHints,
+				eventKind: outcome.signal.kind,
+				severity: outcome.signal.severity,
+				fingerprint: outcome.signal.fingerprint,
 				lifecycle: "open",
 			},
 		};
@@ -1634,7 +1878,14 @@ async function acceptLegacyManagedTask(
 		}
 	}
 
-	if (mode === "generic") {
+	const preserveConnectorProvenance =
+		(signal.source !== "generic" ||
+			mode === "uptime-kuma" ||
+			signal.fingerprint.startsWith("uptimekuma:")) &&
+		deps.incidentRepository !== undefined &&
+		deps.incidentRepository !== null;
+
+	if (mode === "generic" && !preserveConnectorProvenance) {
 		// Generic mode historically never touched the signal store or the cap.
 		const prior = await lookupPriorTask(
 			deps,
@@ -1942,6 +2193,10 @@ export async function acceptIncident(
 
 	const mode = detectIncidentIntakeMode(request.headers, {
 		grafanaTimestampHeader: deps.grafanaTimestampHeader,
+		pathname: request.pathname,
+		axiomHeaderName: deps.axiomHeaderName,
+		honeycombTokenHeader: deps.honeycombTokenHeader,
+		signozTokenHeader: deps.signozCredentials?.tokenHeader,
 	});
 	// Per-mode global bucket, after the mode is known and (in the route) after
 	// the body cap. A flood on one provider cannot exhaust another mode.
@@ -1973,6 +2228,14 @@ export async function acceptIncident(
 		case "grafana":
 		case "pagerduty":
 			return acceptAdapterIncident(deps, request, context, mode);
+		case "uptime-kuma":
+		case "datadog":
+		case "newrelic":
+		case "honeycomb":
+		case "axiom":
+		case "signoz":
+		case "kubernetes":
+			return acceptConnectorOrUptimeKumaIncident(deps, request, context, mode);
 		default:
 			return acceptGenericIncident(deps, request, context);
 	}
