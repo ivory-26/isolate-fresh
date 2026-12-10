@@ -52,7 +52,7 @@ const DEFAULT_AUTHOR_EMAIL = "worker@isolate.local";
  * the command policy below.
  */
 export const WRITE_FILE_SCRIPT =
-	'const fs=require("fs");fs.writeFileSync(process.argv[1],fs.readFileSync(0))';
+	'const fs=require("fs"),path=require("path");fs.mkdirSync(path.dirname(process.argv[1]),{recursive:true});fs.writeFileSync(process.argv[1],fs.readFileSync(0))';
 
 const ABS_PATH =
 	/^\/(?:[A-Za-z0-9_][A-Za-z0-9_. -]{0,127}\/)*[A-Za-z0-9_][A-Za-z0-9_. -]{0,127}$/;
@@ -119,6 +119,14 @@ export function createWorkspaceToolPolicy(
 				args: [
 					{ kind: "literal", value: "status" },
 					{ kind: "literal", value: "--porcelain" },
+				],
+			},
+			{
+				executable: "git",
+				args: [
+					{ kind: "literal", value: "status" },
+					{ kind: "literal", value: "--porcelain" },
+					{ kind: "literal", value: "--untracked-files=all" },
 				],
 			},
 			{ executable: "git", args: [{ kind: "literal", value: "diff" }] },
@@ -643,7 +651,7 @@ export function createSandboxToolBackend(
 		async pendingPaths() {
 			const result = await run(
 				"git",
-				["status", "--porcelain"],
+				["status", "--porcelain", "--untracked-files=all"],
 				policy.maxTimeoutMs,
 				undefined,
 				undefined,

@@ -18,6 +18,8 @@ import {
 	type OpenAICompatibleModelConfig,
 	openaiModelConfig,
 	resolveModelDescriptor,
+	SANDBOX_TOOL_DESCRIPTIONS,
+	SANDBOX_TOOL_INPUT_SCHEMAS,
 	SANDBOX_TOOL_RISKS,
 	type SandboxToolBackend,
 	type ToolDecisionRecord,
@@ -30,6 +32,7 @@ import {
 	wirePlatformTools,
 	wireSandboxTools,
 } from "@isolate/mastra";
+import { CONNECTOR_TOOL_ARGUMENT_SCHEMAS } from "./connector-schemas";
 
 /**
  * Real coding-agent runtime factory (wave 6).
@@ -138,6 +141,11 @@ export function createTaskTools(input: {
 			...createSandboxToolImplementations(input.backend),
 			...input.connectorTools.implementations,
 		},
+		inputSchemas: {
+			...SANDBOX_TOOL_INPUT_SCHEMAS,
+			...CONNECTOR_TOOL_ARGUMENT_SCHEMAS,
+		},
+		descriptions: SANDBOX_TOOL_DESCRIPTIONS,
 		onDecision,
 	}).forTask(toolContext);
 }

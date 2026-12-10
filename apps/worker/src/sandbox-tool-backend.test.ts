@@ -333,7 +333,7 @@ describe("sandbox tool backend — wave 7 write surface", () => {
 		expect(paths).toEqual(["LIVE_ACCEPTANCE.md", "src/a.ts", "new.ts"]);
 		expect(calls[0]).toMatchObject({
 			executable: "git",
-			args: ["status", "--porcelain"],
+			args: ["status", "--porcelain", "--untracked-files=all"],
 			cwd: `${ROOT}/repo`,
 		});
 	});
